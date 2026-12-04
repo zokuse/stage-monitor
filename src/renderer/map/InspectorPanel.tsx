@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowDown, ArrowUp, EyeOff, Image as ImageIcon, Pin, PinOff, Trash2, Zap } from 'lucide-react';
+import { ArrowDown, ArrowUp, ExternalLink, EyeOff, Pin, PinOff, Trash2, Zap } from 'lucide-react';
 import type {
   CableSignal,
   MapLabel,
@@ -8,7 +8,13 @@ import type {
   ShowLayout,
   SwitchState,
 } from '../../shared/types';
-import { CABLE_SIGNALS, SWATCH_COLORS, SWITCH_MODELS, type MapCardModel } from './signalMapHelpers';
+import {
+  CABLE_SIGNALS,
+  SWATCH_COLORS,
+  SWITCH_MODELS,
+  switchModelSupportsSnmp,
+  type MapCardModel,
+} from './signalMapHelpers';
 
 export type MapSelection =
   | { kind: 'card'; id: string }
@@ -30,9 +36,10 @@ interface InspectorPanelProps {
   onCommitLayout: (next: ShowLayout, recordHistory?: boolean) => void;
   onToggleWatch: (ip: string, watched: boolean) => void;
   onUpdateLabel: (ip: string, label: string) => void;
+  onOpenWebUi?: (ip: string) => void;
   onStartWireFrom: (id: string, portNum?: number) => void;
   onDeleteSelection: () => void;
-  onPickCardPhoto: (cardId: string) => void;
+  onRemovePlannedDevice: (ip: string) => void;
 }
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
@@ -45,9 +52,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onCommitLayout,
   onToggleWatch,
   onUpdateLabel,
+  onOpenWebUi,
   onStartWireFrom,
   onDeleteSelection,
-  onPickCardPhoto,
+  onRemovePlannedDevice,
 }) => {
   if (!selection) return null;
 
@@ -86,14 +94,30 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {card.device && !card.isSelf && (
+          {((card.device && !card.isSelf) || card.isPlanned) && (
             <input
               type="text"
               className="input"
               placeholder="Custom device label..."
-              defaultValue={card.device.label}
+              defaultValue={layout.deviceLabels?.[card.ip] || card.device?.label || cl.customName || ''}
               onBlur={(e) => onUpdateLabel(card.ip, e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') e.currentTarget.blur();
+              }}
             />
+          )}
+
+          {card.isPlanned && (
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              onClick={() => {
+                onRemovePlannedDevice(card.ip);
+                onClose();
+              }}
+            >
+              <Trash2 size={12} /> Remove Planned Device
+            </button>
           )}
 
           {card.device && !card.isSelf && (
@@ -190,32 +214,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 style={{ width: 22, height: 22, border: 'none', background: 'none', padding: 0, cursor: 'pointer' }}
               />
             </div>
-
-            <div style={{ display: 'flex', gap: 4 }}>
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={() => onPickCardPhoto(card.id)}
-                title="Set device photo thumbnail"
-              >
-                <ImageIcon size={12} />
-              </button>
-              {cl.photo && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-ghost"
-                  onClick={() =>
-                    onCommitLayout({
-                      ...layout,
-                      cards: { ...layout.cards, [card.id]: { ...cl, photo: null } },
-                    })
-                  }
-                  title="Remove photo"
-                >
-                  ×
-                </button>
-              )}
-            </div>
           </div>
         </div>
       </div>
@@ -310,7 +308,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               value={r.size}
               onChange={(e) => updateRack({ size: Number(e.target.value) })}
             >
-              {[4, 6, 8, 10, 12, 16, 20, 24].map((u) => (
+              {[1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24].map((u) => (
                 <option key={u} value={u}>
                   {u}U
                 </option>
@@ -424,14 +422,28 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             value={u.linkedIp || ''}
             onChange={(e) => updateUnit({ linkedIp: e.target.value.trim() || undefined }, false)}
           />
-          {u.type === 'switch' && (
-            <input
-              type="text"
-              className="input mono"
-              placeholder="SNMP community (public / Public)"
-              value={u.community || 'public'}
-              onChange={(e) => updateUnit({ community: e.target.value }, false)}
-            />
+          {u.type === 'switch' &&
+            (switchModelSupportsSnmp(u.model) ? (
+              <input
+                type="text"
+                className="input mono"
+                placeholder="SNMP community (public / Public)"
+                value={u.community || 'public'}
+                onChange={(e) => updateUnit({ community: e.target.value }, false)}
+              />
+            ) : (
+              <p style={{ margin: 0, fontSize: 11, color: 'var(--text-muted)' }}>
+                Ping-monitored switch (no SNMP). Managed via Web UI.
+              </p>
+            ))}
+          {u.linkedIp && onOpenWebUi && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => onOpenWebUi(u.linkedIp!)}
+            >
+              <ExternalLink size={12} /> Open Web UI ({u.linkedIp})
+            </button>
           )}
         </div>
       </div>
@@ -442,6 +454,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     const r = layout.racks.find((x) => x.id === selection.rackId);
     const u = r?.units.find((x) => x.id === selection.unitId);
     if (!r || !u) return null;
+    const snmpSupported = u.type === 'switch' && switchModelSupportsSnmp(u.model);
+    const linkedDev = u.linkedIp
+      ? snapshot.devices.find((d) => d.ip === u.linkedIp)
+      : undefined;
     const sw: SwitchState | undefined = u.linkedIp
       ? snapshot.switches.find((s) => s.ip === u.linkedIp)
       : undefined;
@@ -458,8 +474,49 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         {renderHeader(`${u.name} · Port ${selection.portNum}`)}
         {!u.linkedIp ? (
           <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
-            Link this switch to an IP in Edit Mode to view live SNMP port telemetry.
+            Link this switch to an IP in Edit Mode to monitor switch status and port wiring.
           </p>
+        ) : !snmpSupported ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
+            <div>
+              <strong>Switch ({u.linkedIp}):</strong>{' '}
+              {linkedDev ? (
+                <span
+                  className={`badge ${
+                    linkedDev.online && !linkedDev.danteOffline ? 'badge-ok' : 'badge-problem'
+                  }`}
+                >
+                  {linkedDev.online && !linkedDev.danteOffline
+                    ? `Online${linkedDev.latencyMs !== null ? ` · ${linkedDev.latencyMs} ms` : ''}`
+                    : 'Offline'}
+                </span>
+              ) : (
+                <span className="badge badge-info">Probing...</span>
+              )}
+            </div>
+            <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
+              This switch model has no SNMP per-port telemetry. Wired cables from this port track the
+              connected endpoint&apos;s Ping and Art-Net/sACN health.
+            </p>
+            {onOpenWebUi && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onOpenWebUi(u.linkedIp!)}
+              >
+                <ExternalLink size={12} /> Open Switch Web UI ({u.linkedIp})
+              </button>
+            )}
+            {editing && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onStartWireFrom(u.id, selection.portNum)}
+              >
+                <Zap size={12} /> Wire Cable from Port {selection.portNum}
+              </button>
+            )}
+          </div>
         ) : !sw || !sw.ok ? (
           <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
             {sw?.error || `Waiting for SNMP response from ${u.linkedIp}...`}

@@ -112,6 +112,8 @@ export interface DiscoveredDevice {
   onPrimarySubnet: boolean;
   onAnyAdapterSubnet: boolean;
   latencyMs: number | null;
+  latencyHistory?: Array<number | null>;
+  packetLossPct?: number;
   firstSeen: number;
   lastSeen: number;
   online: boolean;
@@ -416,6 +418,26 @@ export interface MapLabel {
   color: string;
 }
 
+export interface PlannedDevice {
+  ip: string;
+  name: string;
+  dept: Department;
+  kind: DeviceKind;
+}
+
+export interface BaselineDevice {
+  ip: string;
+  mac: string | null;
+  name: string;
+}
+
+export interface ShowBaseline {
+  lockedAt: number;
+  devices: BaselineDevice[];
+  artnetUniverses: number[];
+  sacnUniverses: number[];
+}
+
 export interface ShowLayout {
   version: 1;
   cards: Record<string, CardLayout>;
@@ -428,6 +450,10 @@ export interface ShowLayout {
   bg?: FloorplanBackground | null;
   colors?: Partial<Record<Department, string>>;
   cableLabels?: 'issues' | 'all';
+  watchedIps?: string[];
+  deviceLabels?: Record<string, string>;
+  plannedDevices?: PlannedDevice[];
+  baseline?: ShowBaseline | null;
 }
 
 export interface ShowSummary {
@@ -629,13 +655,16 @@ export interface StageMonitorApi {
   getSnapshot: () => Promise<MonitorSnapshot>;
   setDeviceWatched: (ip: string, watched: boolean) => Promise<boolean>;
   setDeviceLabel: (ip: string, label: string) => Promise<boolean>;
+  syncShowMeta: (watchedIps: string[], deviceLabels: Record<string, string>) => Promise<boolean>;
   setRackIps: (ips: string[]) => Promise<boolean>;
   setShowMode: (enabled: boolean) => Promise<boolean>;
   setTimecodeState: (tc: TimecodeSnapshot) => Promise<boolean>;
   setSwitches: (list: SwitchTarget[]) => Promise<boolean>;
-  sweepSnmp: () => Promise<DiscoveredSwitch[]>;
+  sweepSnmp: (community?: string) => Promise<DiscoveredSwitch[]>;
+  openDeviceWebUi: (ip: string) => Promise<boolean>;
   requestMicAccess: () => Promise<boolean>;
   pickImage: () => Promise<PickedImageResult | null>;
+  exportMapImage: (pngDataUrl: string) => Promise<ExportResult>;
   exportLog: (text: string) => Promise<ExportResult>;
   exportReport: (format: ReportFormat) => Promise<ExportResult>;
   shows: {

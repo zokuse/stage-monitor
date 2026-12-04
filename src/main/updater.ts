@@ -64,6 +64,7 @@ export class AppUpdaterManager {
   private state: UpdateState;
   private lastCheckManual = false;
   private startupTimer: NodeJS.Timeout | null = null;
+  private periodicTimer: NodeJS.Timeout | null = null;
 
   constructor(private readonly opts: AppUpdaterOptions) {
     this.state = {
@@ -155,7 +156,7 @@ export class AppUpdaterManager {
     return { ...this.state };
   }
 
-  public scheduleStartupCheck(delayMs = 6000): void {
+  public scheduleStartupCheck(delayMs = 4000, periodicMs = 30 * 60 * 1000): void {
     if (!this.opts.isPackaged || !this.updater) return;
     if (this.startupTimer) {
       clearTimeout(this.startupTimer);
@@ -166,6 +167,15 @@ export class AppUpdaterManager {
         void this.check(false);
       }
     }, delayMs);
+
+    if (this.periodicTimer) {
+      clearInterval(this.periodicTimer);
+    }
+    this.periodicTimer = setInterval(() => {
+      if (!this.opts.isShowMode() && (this.state.status === 'idle' || this.state.status === 'not-available')) {
+        void this.check(false);
+      }
+    }, periodicMs);
   }
 
   public async check(manual = true): Promise<UpdateState> {
@@ -229,6 +239,10 @@ export class AppUpdaterManager {
     if (this.startupTimer) {
       clearTimeout(this.startupTimer);
       this.startupTimer = null;
+    }
+    if (this.periodicTimer) {
+      clearInterval(this.periodicTimer);
+      this.periodicTimer = null;
     }
   }
 }

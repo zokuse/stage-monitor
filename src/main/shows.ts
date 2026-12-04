@@ -70,6 +70,49 @@ export function normalizeLayout(raw: unknown): ShowLayout {
   if (obj.cableLabels === 'issues' || obj.cableLabels === 'all') {
     normalized.cableLabels = obj.cableLabels;
   }
+  if (Array.isArray(obj.watchedIps)) {
+    normalized.watchedIps = obj.watchedIps.filter(
+      (ip): ip is string => typeof ip === 'string' && /^\d+\.\d+\.\d+\.\d+$/.test(ip),
+    );
+  }
+  if (obj.deviceLabels && typeof obj.deviceLabels === 'object' && !Array.isArray(obj.deviceLabels)) {
+    const cleanLabels: Record<string, string> = {};
+    for (const [k, v] of Object.entries(obj.deviceLabels)) {
+      if (typeof k === 'string' && typeof v === 'string') {
+        const trimmed = v.trim().slice(0, 64);
+        if (trimmed) cleanLabels[k] = trimmed;
+      }
+    }
+    normalized.deviceLabels = cleanLabels;
+  }
+  if (Array.isArray(obj.plannedDevices)) {
+    normalized.plannedDevices = obj.plannedDevices.filter(
+      (p) =>
+        Boolean(p && typeof p === 'object') &&
+        typeof p.ip === 'string' &&
+        /^\d+\.\d+\.\d+\.\d+$/.test(p.ip) &&
+        typeof p.name === 'string' &&
+        typeof p.dept === 'string' &&
+        typeof p.kind === 'string',
+    );
+  }
+  if (obj.baseline === null) {
+    normalized.baseline = null;
+  } else if (
+    obj.baseline &&
+    typeof obj.baseline === 'object' &&
+    typeof obj.baseline.lockedAt === 'number' &&
+    Array.isArray(obj.baseline.devices)
+  ) {
+    normalized.baseline = {
+      lockedAt: obj.baseline.lockedAt,
+      devices: obj.baseline.devices.filter(
+        (d) => Boolean(d && typeof d === 'object' && typeof d.ip === 'string' && typeof d.name === 'string'),
+      ),
+      artnetUniverses: Array.isArray(obj.baseline.artnetUniverses) ? obj.baseline.artnetUniverses : [],
+      sacnUniverses: Array.isArray(obj.baseline.sacnUniverses) ? obj.baseline.sacnUniverses : [],
+    };
+  }
   return normalized;
 }
 

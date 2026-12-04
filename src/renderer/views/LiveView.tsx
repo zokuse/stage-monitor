@@ -8,6 +8,7 @@ interface LiveViewProps {
   onRunCheck: () => void;
   onToggleWatch: (ip: string, watched: boolean) => void;
   onUpdateLabel: (ip: string, label: string) => void;
+  onOpenWebUi: (ip: string) => void;
   onExitShowMode: () => void;
 }
 
@@ -18,6 +19,7 @@ export const LiveView: React.FC<LiveViewProps> = ({
   onRunCheck,
   onToggleWatch,
   onUpdateLabel,
+  onOpenWebUi,
   onExitShowMode,
 }) => {
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
@@ -108,7 +110,7 @@ export const LiveView: React.FC<LiveViewProps> = ({
       ) : (
         <div className="panel-card" style={{ marginBottom: 18, color: 'var(--text-muted)' }}>
           Tip: Click <strong>Watch</strong> on any critical device (consoles, switches, media servers,
-          stageboxes) in the table below to probe it every 8 seconds and alert if it drops offline.
+          stageboxes) in the table below to probe it every 3 seconds and alert if it drops offline.
         </div>
       )}
 
@@ -117,6 +119,7 @@ export const LiveView: React.FC<LiveViewProps> = ({
           devices={snapshot.devices}
           onToggleWatch={onToggleWatch}
           onUpdateLabel={onUpdateLabel}
+          onOpenWebUi={onOpenWebUi}
         />
 
         <aside className="sidebar-stack">

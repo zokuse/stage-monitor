@@ -101,4 +101,30 @@ describe('ShowStore and normalizeLayout', () => {
     const layout = store.loadLayout();
     expect(layout).toEqual(createEmptyLayout());
   });
+
+  it('normalizeLayout preserves watchedIps, deviceLabels, plannedDevices, and baseline while filtering bad values', () => {
+    const partial = normalizeLayout({
+      watchedIps: ['10.0.0.10', 'not-an-ip', 123] as never,
+      deviceLabels: { '10.0.0.10': '  FOH Console  ', '10.0.0.11': '   ' },
+      plannedDevices: [
+        { ip: '10.0.0.50', name: 'Resolume Main', dept: 'video', kind: 'media' },
+        { ip: 'bad-ip', name: 'Bad', dept: 'video', kind: 'media' },
+      ] as never,
+      baseline: {
+        lockedAt: 123456,
+        devices: [{ ip: '10.0.0.10', mac: '00:11:22:33:44:55', name: 'FOH Console' }],
+        artnetUniverses: [1, 2],
+        sacnUniverses: [10],
+      },
+    });
+
+    expect(partial.watchedIps).toEqual(['10.0.0.10']);
+    expect(partial.deviceLabels).toEqual({ '10.0.0.10': 'FOH Console' });
+    expect(partial.plannedDevices).toEqual([
+      { ip: '10.0.0.50', name: 'Resolume Main', dept: 'video', kind: 'media' },
+    ]);
+    expect(partial.baseline?.artnetUniverses).toEqual([1, 2]);
+    expect(partial.baseline?.sacnUniverses).toEqual([10]);
+    expect(partial.baseline?.devices).toHaveLength(1);
+  });
 });

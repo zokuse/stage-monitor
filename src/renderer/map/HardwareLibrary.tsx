@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Image as ImageIcon, Plus, Search, Tag, Trash2 } from 'lucide-react';
-import type { DeviceKind, FloorplanBackground, RackUnitType } from '../../shared/types';
+import type { Department, DeviceKind, FloorplanBackground, RackUnitType } from '../../shared/types';
 import { RACK_UNIT_CATALOG, SWITCH_MODELS } from './signalMapHelpers';
 import { DEVICE_ICON_LIST, DeviceIcon } from './DeviceIcons';
 
@@ -12,7 +12,10 @@ interface HardwareLibraryProps {
   onAddRackUnit: (type: RackUnitType) => void;
   onPickCardIcon: (kind: DeviceKind) => void;
   onFindSwitches: () => void;
+  snmpCommunity: string;
+  onChangeSnmpCommunity: (val: string) => void;
   snmpBusy: boolean;
+  onAddPlannedDevice: (dev: { ip: string; name: string; dept: Department; kind: DeviceKind }) => void;
   bg: FloorplanBackground | null | undefined;
   onPickBg: () => void;
   onUpdateBg: (patch: Partial<FloorplanBackground>) => void;
@@ -27,12 +30,39 @@ export const HardwareLibrary: React.FC<HardwareLibraryProps> = React.memo(({
   onAddRackUnit,
   onPickCardIcon,
   onFindSwitches,
+  snmpCommunity,
+  onChangeSnmpCommunity,
   snmpBusy,
+  onAddPlannedDevice,
   bg,
   onPickBg,
   onUpdateBg,
   onClearBg,
 }) => {
+  const [planIp, setPlanIp] = useState('');
+  const [planName, setPlanName] = useState('');
+  const [planDept, setPlanDept] = useState<Department>('lighting');
+
+  const handlePlanSubmit = () => {
+    const ip = planIp.trim();
+    if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) return;
+    const kind: DeviceKind =
+      planDept === 'lighting'
+        ? 'console'
+        : planDept === 'sound'
+          ? 'audioConsole'
+          : planDept === 'video'
+            ? 'media'
+            : 'device';
+    onAddPlannedDevice({
+      ip,
+      name: planName.trim() || ip,
+      dept: planDept,
+      kind,
+    });
+    setPlanIp('');
+    setPlanName('');
+  };
   return (
     <aside className="hw-library">
       <div className="hw-section">
@@ -53,7 +83,7 @@ export const HardwareLibrary: React.FC<HardwareLibraryProps> = React.memo(({
       <div className="hw-section">
         <div className="hw-title">19&quot; Racks</div>
         <div className="rack-size-row">
-          {[4, 8, 12, 16].map((sz) => (
+          {[1, 2, 4, 8, 12, 16].map((sz) => (
             <button
               key={sz}
               type="button"
@@ -105,12 +135,97 @@ export const HardwareLibrary: React.FC<HardwareLibraryProps> = React.memo(({
                 onChange={(e) => onUpdateBg({ scale: Number(e.target.value) })}
               />
             </label>
+            <label className="hw-slider-row">
+              <span>Offset X ({bg.x}px)</span>
+              <input
+                type="range"
+                min={-600}
+                max={600}
+                step={10}
+                value={bg.x}
+                onChange={(e) => onUpdateBg({ x: Number(e.target.value) })}
+              />
+            </label>
+            <label className="hw-slider-row">
+              <span>Offset Y ({bg.y}px)</span>
+              <input
+                type="range"
+                min={-600}
+                max={600}
+                step={10}
+                value={bg.y}
+                onChange={(e) => onUpdateBg({ y: Number(e.target.value) })}
+              />
+            </label>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => onUpdateBg({ x: 0, y: 0 })}
+            >
+              Reset Position
+            </button>
           </div>
         )}
       </div>
 
       <div className="hw-section">
-        <div className="hw-title">Managed Switches (SNMP)</div>
+        <div className="hw-title">Planned Device (Pre-Pro)</div>
+        <div className="planned-form">
+          <input
+            type="text"
+            className="input mono"
+            placeholder="IP (e.g. 10.0.0.50)"
+            value={planIp}
+            onChange={(e) => setPlanIp(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handlePlanSubmit();
+            }}
+          />
+          <input
+            type="text"
+            className="input"
+            placeholder="Name (e.g. MA3 Console)"
+            value={planName}
+            onChange={(e) => setPlanName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handlePlanSubmit();
+            }}
+          />
+          <div style={{ display: 'flex', gap: 6 }}>
+            <select
+              className="select"
+              style={{ flex: 1, fontSize: 11.5, padding: '5px 7px' }}
+              value={planDept}
+              onChange={(e) => setPlanDept(e.target.value as Department)}
+            >
+              <option value="lighting">Lighting</option>
+              <option value="sound">Sound</option>
+              <option value="video">Video</option>
+              <option value="timecode">Timecode</option>
+              <option value="network">Network</option>
+            </select>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(planIp.trim())}
+              onClick={handlePlanSubmit}
+            >
+              <Plus size={12} /> Add
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="hw-section">
+        <div className="hw-title">Network Switches</div>
+        <input
+          type="text"
+          className="input mono"
+          style={{ width: '100%', marginBottom: 6, fontSize: 11.5, padding: '5px 8px' }}
+          placeholder="Community (default: public)"
+          value={snmpCommunity}
+          onChange={(e) => onChangeSnmpCommunity(e.target.value)}
+        />
         <button
           type="button"
           className="btn btn-sm btn-primary"
@@ -133,6 +248,7 @@ export const HardwareLibrary: React.FC<HardwareLibraryProps> = React.memo(({
               <span>{m.name}</span>
               <span className="hw-item-meta">
                 {m.ports}p{m.sfpCount ? ` + ${m.sfpCount} SFP` : ''}
+                {m.supportsSnmp === false ? ' · Ping' : ''}
               </span>
             </button>
           ))}

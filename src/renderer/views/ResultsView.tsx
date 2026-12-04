@@ -8,6 +8,7 @@ import {
   FileText,
   Map as MapIcon,
   RefreshCw,
+  Server,
   ShieldAlert,
 } from 'lucide-react';
 import type {
@@ -16,14 +17,12 @@ import type {
   MonitorSnapshot,
   ReportFormat,
 } from '../../shared/types';
-import { DeviceTable } from '../components/DeviceTable';
 
 interface ResultsViewProps {
   snapshot: MonitorSnapshot;
   onRunAgain: () => void;
   onOpenSignalMap: () => void;
-  onToggleWatch: (ip: string, watched: boolean) => void;
-  onUpdateLabel: (ip: string, label: string) => void;
+  onOpenDevices: () => void;
   onExportReport: (format: ReportFormat) => void;
 }
 
@@ -59,8 +58,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   snapshot,
   onRunAgain,
   onOpenSignalMap,
-  onToggleWatch,
-  onUpdateLabel,
+  onOpenDevices,
   onExportReport,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<DiagnosticCategoryId | 'all'>('all');
@@ -367,11 +365,18 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         )}
       </div>
 
-      <DeviceTable
-        devices={snapshot.devices}
-        onToggleWatch={onToggleWatch}
-        onUpdateLabel={onUpdateLabel}
-      />
+      <div className="panel-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+        <div>
+          <strong>{snapshot.devices.length} Discovered Device(s)</strong>
+          <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+            Manage custom labels, watchlist pins, UDP ports, and live reachability in the Devices tab.
+          </div>
+        </div>
+        <button type="button" className="btn" onClick={onOpenDevices}>
+          <Server size={14} />
+          Open Devices Tab
+        </button>
+      </div>
     </div>
   );
 };

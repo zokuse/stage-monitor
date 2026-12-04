@@ -95,6 +95,10 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ open, onClose })
               <kbd>Mouse Wheel</kbd>
             </p>
             <p>
+              <span>Quick search devices</span>
+              <kbd>Ctrl/⌘ + K</kbd>
+            </p>
+            <p>
               <span>Fit map to screen</span>
               <kbd>Ctrl/⌘ + 0</kbd>
             </p>

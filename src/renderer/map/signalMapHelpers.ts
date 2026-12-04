@@ -10,6 +10,7 @@ import type {
   RackLayout,
   RackUnit,
   RackUnitType,
+  ShowBaseline,
   ShowLayout,
 } from '../../shared/types';
 
@@ -50,6 +51,7 @@ export interface SwitchCatalogEntry {
   name: string;
   ports: number;
   sfpCount?: number;
+  supportsSnmp?: boolean;
 }
 
 export const SWITCH_MODELS: SwitchCatalogEntry[] = [
@@ -61,12 +63,18 @@ export const SWITCH_MODELS: SwitchCatalogEntry[] = [
   { id: 'cbs350-8p', name: 'Cisco CBS350-8P', ports: 10, sfpCount: 2 },
   { id: 'dgs1210-10p', name: 'D-Link DGS-1210-10P', ports: 10, sfpCount: 2 },
   { id: 'dgs1210-28p', name: 'D-Link DGS-1210-28P', ports: 28, sfpCount: 4 },
+  { id: 'tl-sg105e', name: 'TP-Link TL-SG105E', ports: 5, supportsSnmp: false },
   { id: 'tl-sg2210p', name: 'TP-Link TL-SG2210P', ports: 10, sfpCount: 2 },
   { id: 'gen5', name: 'Generic 5-port', ports: 5 },
   { id: 'gen8', name: 'Generic 8-port', ports: 8 },
   { id: 'gen16', name: 'Generic 16-port', ports: 16 },
   { id: 'gen24', name: 'Generic 24-port', ports: 24 },
 ];
+
+export function switchModelSupportsSnmp(modelId?: string): boolean {
+  if (!modelId) return true;
+  return SWITCH_MODELS.find((m) => m.id === modelId)?.supportsSnmp !== false;
+}
 
 export const RACK_UNIT_CATALOG: Array<{ type: RackUnitType; label: string; defaultPorts?: number }> = [
   { type: 'switch', label: 'Network Switch', defaultPorts: 10 },
@@ -91,6 +99,7 @@ export function guessSwitchModel(descr?: string | null, name?: string | null): s
   if (/cbs350|cisco/.test(txt)) return 'cbs350-8p';
   if (/1210-28/.test(txt)) return 'dgs1210-28p';
   if (/1210-10|d-link/.test(txt)) return 'dgs1210-10p';
+  if (/sg105e?/.test(txt)) return 'tl-sg105e';
   if (/sg2210|tp-?link/.test(txt)) return 'tl-sg2210p';
   return 'gen16';
 }
@@ -116,6 +125,7 @@ export interface MapCardModel {
   dmxPorts?: DmxPortBadge[];
   isSelf: boolean;
   isVirtual: boolean;
+  isPlanned?: boolean;
   offline: boolean;
   device?: DiscoveredDevice;
 }
@@ -127,10 +137,14 @@ function summarizeUniverses(unis: number[]): string {
   return `U${sorted[0]}–${sorted[sorted.length - 1]} (${sorted.length})`;
 }
 
-export function buildMapCards(snap: MonitorSnapshot): MapCardModel[] {
+export function buildMapCards(snap: MonitorSnapshot, layout?: ShowLayout): MapCardModel[] {
   const cards: MapCardModel[] = [];
+  const discoveredIps = new Set<string>();
 
   for (const d of snap.devices) {
+    discoveredIps.add(d.ip);
+    const unifiedName =
+      layout?.deviceLabels?.[d.ip] || layout?.cards[d.ip]?.customName || d.displayName;
     let statusSeverity: DiagnosticSeverity = 'ok';
     let statusText = 'Online';
     let subnetText: string | undefined;
@@ -202,7 +216,7 @@ export function buildMapCards(snap: MonitorSnapshot): MapCardModel[] {
     cards.push({
       id: d.ip,
       ip: d.ip,
-      name: d.displayName,
+      name: unifiedName,
       sub: d.vendor && !d.isSelf ? `${d.vendor.slice(0, 26)} · ${d.ip}` : d.ip,
       dept: d.department,
       kind: d.kind,
@@ -263,18 +277,38 @@ export function buildMapCards(snap: MonitorSnapshot): MapCardModel[] {
     });
   }
 
+  for (const planned of layout?.plannedDevices || []) {
+    if (discoveredIps.has(planned.ip)) continue;
+    cards.push({
+      id: planned.ip,
+      ip: planned.ip,
+      name: layout?.deviceLabels?.[planned.ip] || planned.name || planned.ip,
+      sub: `Planned · ${planned.ip}`,
+      dept: planned.dept,
+      kind: planned.kind,
+      statusSeverity: 'problem',
+      statusText: 'Planned (Offline)',
+      isSelf: false,
+      isVirtual: false,
+      isPlanned: true,
+      offline: true,
+    });
+  }
+
   return cards;
 }
 
 export function cardDimensions(
   cardId: string,
   layout: ShowLayout,
-  hasDmxPorts = false,
+  dmxPorts: boolean | number = false,
 ): { w: number; h: number } {
   const globalScale = layout.cardScale || 1;
   const itemSize = layout.cards[cardId]?.size || 1;
   const factor = globalScale * itemSize;
-  const baseH = hasDmxPorts ? CARD_H + 22 : CARD_H;
+  const portCount = typeof dmxPorts === 'number' ? dmxPorts : dmxPorts ? 4 : 0;
+  const dmxExtraH = portCount > 4 ? 42 : portCount > 0 ? 22 : 0;
+  const baseH = CARD_H + dmxExtraH;
   return {
     w: Math.round(CARD_W * factor),
     h: Math.round(baseH * factor),
@@ -282,7 +316,7 @@ export function cardDimensions(
 }
 
 export function rackRect(r: RackLayout): { x: number; y: number; w: number; h: number } {
-  const slots = Math.max(2, r.size, r.units.length);
+  const slots = Math.max(1, r.size, r.units.length);
   return {
     x: r.x,
     y: r.y,
@@ -299,7 +333,7 @@ export function autoPlaceMissingCards(
   for (const c of cards) {
     const pos = layout.cards[c.id];
     if (pos) {
-      const dim = cardDimensions(c.id, layout, Boolean(c.dmxPorts?.length));
+      const dim = cardDimensions(c.id, layout, c.dmxPorts?.length || 0);
       taken.push({ x: pos.x, y: pos.y, w: dim.w, h: dim.h });
     }
   }
@@ -317,7 +351,7 @@ export function autoPlaceMissingCards(
 
   for (const c of cards) {
     if (nextCards[c.id]) continue;
-    const dim = cardDimensions(c.id, layout, Boolean(c.dmxPorts?.length));
+    const dim = cardDimensions(c.id, layout, c.dmxPorts?.length || 0);
     let placed = false;
     for (let row = 0; !placed && row < 25; row++) {
       for (let col = 0; col < 5; col++) {
@@ -471,7 +505,7 @@ export function getEndpointBounds(
   const cardPos = layout.cards[id];
   if (cardPos) {
     const model = cards.find((c) => c.id === id);
-    const dim = cardDimensions(id, layout, Boolean(model?.dmxPorts?.length));
+    const dim = cardDimensions(id, layout, model?.dmxPorts?.length || 0);
     return { x: cardPos.x, y: cardPos.y, w: dim.w, h: dim.h };
   }
   for (const r of layout.racks) {
@@ -997,4 +1031,123 @@ export function getBuiltinTemplates(): BuiltinTemplateItem[] {
       layout: t2,
     },
   ];
+}
+
+export function captureBaseline(snap: MonitorSnapshot, layout: ShowLayout): ShowBaseline {
+  const devices = snap.devices
+    .filter((d) => !d.isSelf && d.online && !d.danteOffline)
+    .map((d) => ({
+      ip: d.ip,
+      mac: d.mac,
+      name: layout.deviceLabels?.[d.ip] || layout.cards[d.ip]?.customName || d.displayName,
+    }));
+
+  const artnetUniverses = Array.from(
+    new Set(snap.artnetFlows.filter((f) => f.active).map((f) => f.universe)),
+  ).sort((a, b) => a - b);
+
+  const sacnUniverses = Array.from(
+    new Set(snap.sacnFlows.filter((f) => f.active).map((f) => f.universe)),
+  ).sort((a, b) => a - b);
+
+  return {
+    lockedAt: Date.now(),
+    devices,
+    artnetUniverses,
+    sacnUniverses,
+  };
+}
+
+export function evaluateBaselineDiff(
+  snap: MonitorSnapshot,
+  baseline: ShowBaseline | null | undefined,
+): DiagnosticFinding[] {
+  if (!baseline) return [];
+  const findings: DiagnosticFinding[] = [];
+  const byIp = new Map(snap.devices.map((d) => [d.ip, d]));
+  const baselineIps = new Set(baseline.devices.map((b) => b.ip));
+
+  for (const expected of baseline.devices) {
+    const cur = byIp.get(expected.ip);
+    if (!cur || !cur.online || cur.danteOffline) {
+      findings.push({
+        id: `baseline-missing-${expected.ip}`,
+        category: 'devices',
+        severity: 'problem',
+        title: `Missing from Baseline: ${expected.name}`,
+        summary: `${expected.name} (${expected.ip}) was present when baseline was locked and is now unreachable.`,
+        why: 'A locked production device dropped off the network during show readiness or live operation.',
+        remediation: [
+          `Check power and Ethernet link on ${expected.name} (${expected.ip}).`,
+          'Inspect switch port status for link loss or PoE drop.',
+        ],
+        affectedIps: [expected.ip],
+      });
+    } else if (expected.mac && cur.mac && cur.mac.toLowerCase() !== expected.mac.toLowerCase()) {
+      findings.push({
+        id: `baseline-mac-${expected.ip}`,
+        category: 'devices',
+        severity: 'problem',
+        title: `Baseline MAC Changed: ${expected.name}`,
+        summary: `${expected.ip} changed MAC from ${expected.mac} to ${cur.mac}.`,
+        why: 'Another device may have taken this IP address or NIC failover occurred.',
+        remediation: [
+          `Verify physical unit at ${expected.ip}.`,
+          'Check for duplicate static IP assignments.',
+        ],
+        affectedIps: [expected.ip],
+      });
+    }
+  }
+
+  for (const dev of snap.devices) {
+    if (dev.isSelf || !dev.online) continue;
+    if (!baselineIps.has(dev.ip)) {
+      findings.push({
+        id: `baseline-rogue-${dev.ip}`,
+        category: 'devices',
+        severity: 'warn',
+        title: `Unknown Device Since Baseline: ${dev.displayName}`,
+        summary: `${dev.displayName} (${dev.ip}) joined the network after the baseline was locked.`,
+        why: 'An unexpected laptop, router, or node connected to the show VLAN.',
+        remediation: [
+          'Confirm this unit is authorized for the show.',
+          'Lock Baseline again if you intentionally added this device.',
+        ],
+        affectedIps: [dev.ip],
+      });
+    }
+  }
+
+  const activeArt = new Set(snap.artnetFlows.filter((f) => f.active).map((f) => f.universe));
+  for (const u of baseline.artnetUniverses) {
+    if (!activeArt.has(u)) {
+      findings.push({
+        id: `baseline-art-${u}`,
+        category: 'lighting',
+        severity: 'warn',
+        title: `Baseline Art-Net U${u} Silent`,
+        summary: `Art-Net Universe ${u} was active at baseline lock but is not transmitting now.`,
+        why: 'Console session, network output, or DMX sender may have stopped.',
+        remediation: ['Verify console Art-Net output and universe patching.'],
+      });
+    }
+  }
+
+  const activeSacn = new Set(snap.sacnFlows.filter((f) => f.active).map((f) => f.universe));
+  for (const u of baseline.sacnUniverses) {
+    if (!activeSacn.has(u)) {
+      findings.push({
+        id: `baseline-sacn-${u}`,
+        category: 'lighting',
+        severity: 'warn',
+        title: `Baseline sACN U${u} Silent`,
+        summary: `sACN Universe ${u} was active at baseline lock but is not transmitting now.`,
+        why: 'sACN sender stopped or multicast routing/IGMP dropped.',
+        remediation: ['Check lighting console sACN output and switch IGMP querier.'],
+      });
+    }
+  }
+
+  return findings;
 }

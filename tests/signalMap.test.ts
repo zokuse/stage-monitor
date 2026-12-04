@@ -2,13 +2,20 @@ import { describe, expect, it } from 'vitest';
 import {
   autoPlaceMissingCards,
   buildMapCards,
+  captureBaseline,
+  cardDimensions,
   computeCablePath,
   deriveSnmpMacEdges,
+  evaluateBaselineDiff,
   evaluateCableStatus,
   evaluateRackIssues,
   formatCableLabel,
   getBuiltinTemplates,
   getVisibleMapCards,
+  guessSwitchModel,
+  rackRect,
+  SWITCH_MODELS,
+  switchModelSupportsSnmp,
 } from '../src/renderer/map/signalMapHelpers';
 import type { MonitorSnapshot, ShowLayout } from '../src/shared/types';
 
@@ -510,5 +517,177 @@ describe('signalMapHelpers', () => {
     expect(evaluateCableStatus(layout.cables[0], snap, layout)).toBe('warn');
     expect(evaluateCableStatus(layout.cables[1], snap, layout)).toBe('ok');
     expect(evaluateCableStatus(layout.cables[2], snap, layout)).toBe('ok');
+  });
+
+  it('unifies deviceLabels, renders offline plannedDevices until discovered, and flags baseline diffs', () => {
+    const snap = baseSnapshot({
+      artnetFlows: [
+        {
+          src: '10.0.0.20',
+          universe: 1,
+          rate: 44,
+          total: 100,
+          active: true,
+          firstSeen: 1000,
+          lastSeen: 2000,
+          age: 50,
+          seqJumps: 0,
+        },
+      ],
+    });
+    const layout: ShowLayout = {
+      version: 1,
+      cards: { '10.0.0.20': { x: 20, y: 20, customName: 'Legacy Custom Name' } },
+      zones: [],
+      racks: [],
+      cables: [],
+      labels: [],
+      deviceLabels: { '10.0.0.20': 'Unified Node Name' },
+      plannedDevices: [
+        { ip: '10.0.0.50', name: 'Resolume Arena', dept: 'video', kind: 'media' },
+        { ip: '10.0.0.20', name: 'Should Hide Duplicate', dept: 'lighting', kind: 'node' },
+      ],
+    };
+
+    const cards = buildMapCards(snap, layout);
+    const realCard = cards.find((c) => c.id === '10.0.0.20');
+    const plannedCard = cards.find((c) => c.id === '10.0.0.50');
+    expect(realCard?.name).toBe('Unified Node Name');
+    expect(realCard?.isPlanned).toBeUndefined();
+    expect(plannedCard).toMatchObject({
+      ip: '10.0.0.50',
+      name: 'Resolume Arena',
+      isPlanned: true,
+      offline: true,
+      statusSeverity: 'problem',
+    });
+
+    const baseline = captureBaseline(snap, layout);
+    expect(baseline.devices).toEqual([
+      { ip: '10.0.0.20', mac: '00:11:22:33:44:66', name: 'Unified Node Name' },
+    ]);
+    expect(baseline.artnetUniverses).toEqual([1]);
+
+    const driftedSnap = baseSnapshot({
+      devices: [
+        {
+          ...snap.devices[0],
+          online: false,
+        },
+        {
+          ...snap.devices[0],
+          ip: '10.0.0.99',
+          mac: 'AA:BB:CC:DD:EE:FF',
+          displayName: 'Rogue Laptop',
+          online: true,
+          artnet: null,
+        },
+      ],
+      artnetFlows: [],
+    });
+
+    const diffs = evaluateBaselineDiff(driftedSnap, baseline);
+    expect(diffs.some((d) => d.id === 'baseline-missing-10.0.0.20')).toBe(true);
+    expect(diffs.some((d) => d.id === 'baseline-rogue-10.0.0.99')).toBe(true);
+    expect(diffs.some((d) => d.id === 'baseline-art-1')).toBe(true);
+  });
+
+  it('recognizes TP-Link TL-SG105E as a non-SNMP 5-port switch and sizes 8-port cards taller', () => {
+    expect(guessSwitchModel('TP-Link TL-SG105E')).toBe('tl-sg105e');
+    expect(guessSwitchModel(null, 'FOH SG105E')).toBe('tl-sg105e');
+    expect(SWITCH_MODELS.find((m) => m.id === 'tl-sg105e')).toMatchObject({
+      name: 'TP-Link TL-SG105E',
+      ports: 5,
+      supportsSnmp: false,
+    });
+    expect(switchModelSupportsSnmp('tl-sg105e')).toBe(false);
+    expect(switchModelSupportsSnmp('gigacore10')).toBe(true);
+
+    const layout: ShowLayout = {
+      version: 1,
+      cards: {},
+      zones: [],
+      racks: [],
+      cables: [],
+      labels: [],
+    };
+    const h0 = cardDimensions('10.0.0.20', layout, 0).h;
+    const h4 = cardDimensions('10.0.0.20', layout, 4).h;
+    const h8 = cardDimensions('10.0.0.20', layout, 8).h;
+    expect(h4).toBeGreaterThan(h0);
+    expect(h8).toBeGreaterThan(h4);
+  });
+
+  it('evaluates manual cables from non-SNMP TL-SG105E via ping status of switch and node', () => {
+    const cable = {
+      id: 'cab-sg-node',
+      fromId: 'u-sg105e',
+      fromPort: 3,
+      toId: '2.0.0.4',
+      signal: 'network' as const,
+      color: '#38BDF8',
+    };
+    const layout: ShowLayout = {
+      version: 1,
+      cards: { '2.0.0.4': { x: 480, y: 100 } },
+      zones: [],
+      racks: [
+        {
+          id: 'rk-foh',
+          name: 'FOH Rack',
+          x: 40,
+          y: 80,
+          size: 4,
+          units: [
+            {
+              id: 'u-sg105e',
+              type: 'switch',
+              name: 'TP-Link TL-SG105E',
+              model: 'tl-sg105e',
+              ports: 5,
+              linkedIp: '2.0.0.1',
+            },
+          ],
+        },
+      ],
+      cables: [cable],
+      labels: [],
+    };
+
+    const makeSnap = (swOnline: boolean, nodeOnline: boolean) =>
+      baseSnapshot({
+        devices: [
+          {
+            ...baseSnapshot().devices[0],
+            ip: '2.0.0.1',
+            displayName: 'TP-Link TL-SG105E',
+            online: swOnline,
+            artnet: null,
+          },
+          {
+            ...baseSnapshot().devices[0],
+            ip: '2.0.0.4',
+            displayName: 'Backstage Node 8',
+            online: nodeOnline,
+          },
+        ],
+      });
+
+    expect(evaluateCableStatus(cable, makeSnap(true, true), layout)).toBe('ok');
+    expect(evaluateCableStatus(cable, makeSnap(false, true), layout)).toBe('bad');
+    expect(evaluateCableStatus(cable, makeSnap(true, false), layout)).toBe('bad');
+  });
+
+  it('sizes compact 1U racks smaller than 2U racks', () => {
+    const u = {
+      id: 'u-1',
+      type: 'switch' as const,
+      name: 'TP-Link TL-SG105E',
+      model: 'tl-sg105e',
+      ports: 5,
+    };
+    const r1 = rackRect({ id: 'r1', name: '1U Rack', x: 0, y: 0, size: 1, units: [u] });
+    const r2 = rackRect({ id: 'r2', name: '2U Rack', x: 0, y: 0, size: 2, units: [u] });
+    expect(r1.h).toBeLessThan(r2.h);
   });
 });

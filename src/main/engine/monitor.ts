@@ -123,6 +123,7 @@ interface InternalDevice extends Omit<DiscoveredDevice, 'department' | 'kind' | 
   snmpTries?: number;
   probeMiss?: number;
   probeLost?: boolean;
+  probeHistory?: Array<number | null>;
 }
 
 export class NetworkMonitor extends EventEmitter {
@@ -167,7 +168,6 @@ export class NetworkMonitor extends EventEmitter {
   private rackLinkedIps = new Set<string>();
   private customLabels = new Map<string, string>();
   private showMode = false;
-  private liveMode = false;
   private checkController: AbortController | null = null;
   private arpBusy = false;
   private probeBusy = false;
@@ -199,10 +199,6 @@ export class NetworkMonitor extends EventEmitter {
 
   public isShowMode(): boolean {
     return this.showMode;
-  }
-
-  public setLiveMode(enabled: boolean): void {
-    this.liveMode = Boolean(enabled);
   }
 
   public setTimecodeState(tc: TimecodeSnapshot): void {
@@ -414,10 +410,36 @@ export class NetworkMonitor extends EventEmitter {
     return true;
   }
 
-  public async sweepSnmp(force = true): Promise<DiscoveredSwitch[]> {
+  public syncShowMeta(watchedIps: string[], deviceLabels: Record<string, string>): void {
+    this.watchedIps = new Set(
+      (watchedIps || []).filter((ip) => typeof ip === 'string' && /^\d+\.\d+\.\d+\.\d+$/.test(ip)),
+    );
+    const nextLabels = new Map<string, string>();
+    if (deviceLabels && typeof deviceLabels === 'object') {
+      for (const [ip, raw] of Object.entries(deviceLabels)) {
+        if (typeof ip === 'string' && typeof raw === 'string') {
+          const clean = raw.trim().slice(0, 64);
+          if (clean) nextLabels.set(ip, clean);
+        }
+      }
+    }
+    this.customLabels = nextLabels;
+
+    for (const dev of this.devices.values()) {
+      dev.watched = this.watchedIps.has(dev.ip);
+      if (!dev.watched) dev.missedProbes = 0;
+      dev.label = this.customLabels.get(dev.ip) ?? '';
+    }
+    if (this.running) {
+      this.emitSnapshot();
+    }
+  }
+
+  public async sweepSnmp(force = true, community?: string): Promise<DiscoveredSwitch[]> {
     if (!this.running || !this.iface || this.sweepBusy) return [];
     this.sweepBusy = true;
     const foundIps: string[] = [];
+    const customComm = String(community || '').trim().slice(0, 64) || undefined;
 
     try {
       const candidates = new Set<string>();
@@ -442,7 +464,7 @@ export class NetworkMonitor extends EventEmitter {
             foundIps.push(ip);
             continue;
           }
-          const hit = await probeSnmpHello(ip, undefined, (errIp, err) => {
+          const hit = await probeSnmpHello(ip, customComm, (errIp, err) => {
             this.recordBadSnmp(errIp, err);
           });
           if (hit) {
@@ -641,10 +663,17 @@ export class NetworkMonitor extends EventEmitter {
               ports: d.artnetPortsMap ? Object.values(d.artnetPortsMap) : d.artnet.ports,
             }
           : null;
+        const hist = d.probeHistory ? [...d.probeHistory] : [];
+        const lossPct =
+          hist.length > 0
+            ? Math.round((hist.filter((x) => x === null).length / hist.length) * 100)
+            : undefined;
         const enriched: DiscoveredDevice = {
           ...d,
           artnet,
           macHistory: [...d.macHistory],
+          latencyHistory: hist.length > 0 ? hist : undefined,
+          packetLossPct: lossPct,
           seenBy: { ...d.seenBy },
           department: 'network',
           kind: 'device',
@@ -775,7 +804,7 @@ export class NetworkMonitor extends EventEmitter {
       artTimecode,
       switches,
       timecode: this.timecode,
-      liveMode: this.liveMode,
+      liveMode: this.showMode,
     });
 
     return {
@@ -1719,13 +1748,26 @@ export class NetworkMonitor extends EventEmitter {
   private prevSacnCounts = new Map<string, number>();
   private prevOscCounts = new Map<string, number>();
 
+  private pushProbeSample(dev: InternalDevice, sample: number | null): void {
+    const hist = dev.probeHistory || (dev.probeHistory = []);
+    hist.push(sample);
+    if (hist.length > 24) {
+      hist.splice(0, hist.length - 24);
+    }
+  }
+
   private recordPingHit(ip: string, latencyMs: number | null): void {
     const dev = this.upsertDevice(ip);
     const wasOffline = !dev.online;
     dev.seenBy.ping = true;
     dev.online = true;
     dev.missedProbes = 0;
-    if (latencyMs !== null) dev.latencyMs = latencyMs;
+    if (latencyMs !== null) {
+      dev.latencyMs = latencyMs;
+      this.pushProbeSample(dev, latencyMs);
+    } else {
+      this.pushProbeSample(dev, dev.latencyMs ?? 1);
+    }
     if (wasOffline) this.log('ok', `${dev.label || ip} is back online`);
   }
 
@@ -1880,6 +1922,7 @@ export class NetworkMonitor extends EventEmitter {
             dev.missedProbes = 0;
             dev.lastSeen = Date.now();
             if (res.latencyMs !== null) dev.latencyMs = res.latencyMs;
+            this.pushProbeSample(dev, res.latencyMs ?? dev.latencyMs ?? 1);
             dev.seenBy.ping = true;
             if (recovered) {
               stateChanged = true;
@@ -1889,6 +1932,7 @@ export class NetworkMonitor extends EventEmitter {
             const dev = this.devices.get(ip);
             if (!dev) continue;
             if (!dev.seenBy.ping && !dev.watched) continue;
+            this.pushProbeSample(dev, null);
             dev.missedProbes += 1;
             if (dev.missedProbes >= PROBE_MISS_THRESHOLD && dev.online) {
               dev.online = false;

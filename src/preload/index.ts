@@ -24,13 +24,17 @@ const api: StageMonitorApi = {
     ipcRenderer.invoke('device:watch', ip, watched),
   setDeviceLabel: (ip: string, label: string) =>
     ipcRenderer.invoke('device:label', ip, label),
+  syncShowMeta: (watchedIps: string[], deviceLabels: Record<string, string>) =>
+    ipcRenderer.invoke('device:syncMeta', watchedIps, deviceLabels),
   setRackIps: (ips: string[]) => ipcRenderer.invoke('device:rackIps', ips),
   setShowMode: (enabled: boolean) => ipcRenderer.invoke('app:showMode', enabled),
   setTimecodeState: (tc: TimecodeSnapshot) => ipcRenderer.invoke('timecode:update', tc),
   setSwitches: (list: SwitchTarget[]) => ipcRenderer.invoke('snmp:set', list),
-  sweepSnmp: () => ipcRenderer.invoke('snmp:sweep'),
+  sweepSnmp: (community?: string) => ipcRenderer.invoke('snmp:sweep', community),
+  openDeviceWebUi: (ip: string) => ipcRenderer.invoke('device:openWebUi', ip),
   requestMicAccess: () => ipcRenderer.invoke('mic:access'),
   pickImage: () => ipcRenderer.invoke('image:pick'),
+  exportMapImage: (pngDataUrl: string) => ipcRenderer.invoke('map:exportPng', pngDataUrl),
   exportLog: (text: string) => ipcRenderer.invoke('log:export', text),
   exportReport: (format: ReportFormat) => ipcRenderer.invoke('report:export', format),
   shows: {

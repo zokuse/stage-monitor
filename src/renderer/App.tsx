@@ -17,9 +17,11 @@ import { SetupView } from './views/SetupView';
 import { ScanningView } from './views/ScanningView';
 import { ResultsView } from './views/ResultsView';
 import { SignalMapView } from './map/SignalMapView';
+import { evaluateBaselineDiff, switchModelSupportsSnmp } from './map/signalMapHelpers';
 import { LiveView } from './views/LiveView';
 import { ShowsView } from './views/ShowsView';
 import { timecodeManager, type AudioInputOption } from './timecode/timecodeManager';
+import { playAlertChime } from './utils/alertSound';
 
 function initialSteps(): Record<CheckStepId, CheckProgress> {
   return {
@@ -63,7 +65,12 @@ function extractSwitchTargets(layout: ShowLayout): SwitchTarget[] {
   const list: SwitchTarget[] = [];
   for (const rack of layout.racks || []) {
     for (const unit of rack.units || []) {
-      if (unit.type === 'switch' && unit.linkedIp && !seen.has(unit.linkedIp)) {
+      if (
+        unit.type === 'switch' &&
+        unit.linkedIp &&
+        switchModelSupportsSnmp(unit.model) &&
+        !seen.has(unit.linkedIp)
+      ) {
         seen.add(unit.linkedIp);
         list.push({
           ip: unit.linkedIp,
@@ -84,13 +91,36 @@ function extractRackIps(layout: ShowLayout): string[] {
       }
     }
   }
+  for (const planned of layout.plannedDevices || []) {
+    if (planned.ip) {
+      seen.add(planned.ip);
+    }
+  }
   return Array.from(seen);
+}
+
+function readStoredFlag(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function readStoredString(key: string): string {
+  try {
+    return localStorage.getItem(key) || '';
+  } catch {
+    return '';
+  }
 }
 
 export const App: React.FC = () => {
   const [view, setView] = useState<ViewTab>('setup');
   const [interfaces, setInterfaces] = useState<NetworkInterfaceInfo[]>([]);
-  const [selectedName, setSelectedName] = useState<string>('');
+  const [selectedName, setSelectedName] = useState<string>(() => readStoredString('sm.lastNic'));
+  const [autoStart, setAutoStart] = useState<boolean>(() => readStoredFlag('sm.autoStart'));
+  const [alertMuted, setAlertMuted] = useState<boolean>(() => readStoredFlag('sm.alertMuted'));
   const [refreshing, setRefreshing] = useState(false);
   const [snapshot, setSnapshot] = useState<MonitorSnapshot | null>(null);
   const [steps, setSteps] = useState<Record<CheckStepId, CheckProgress>>(initialSteps);
@@ -111,6 +141,10 @@ export const App: React.FC = () => {
   const lastTcJsonRef = useRef<string>('');
   const lastSwitchTargetsJsonRef = useRef<string>('');
   const lastRackIpsJsonRef = useRef<string>('');
+  const autoStartedRef = useRef(false);
+  const prevUpdateStatusRef = useRef<string | undefined>(undefined);
+  const alertHydratedRef = useRef(false);
+  const prevProblemKeysRef = useRef<Set<string>>(new Set());
 
   // Timecode
   const [timecode, setTimecode] = useState<TimecodeSnapshot>(() => timecodeManager.getSnapshot());
@@ -151,7 +185,15 @@ export const App: React.FC = () => {
       setInterfaces(list);
       setSelectedName((prev) => {
         if (prev && list.some((i) => i.name === prev)) return prev;
-        return list[0]?.name ?? '';
+        const first = list[0]?.name ?? '';
+        if (first) {
+          try {
+            localStorage.setItem('sm.lastNic', first);
+          } catch {
+            // ignore
+          }
+        }
+        return first;
       });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to list network adapters');
@@ -169,10 +211,22 @@ export const App: React.FC = () => {
       ]);
       setShowsData(listRes);
       const nextLayout = normalizeClientLayout(loadedLayout);
+      const mergedLabels: Record<string, string> = { ...(nextLayout.deviceLabels || {}) };
+      for (const [id, card] of Object.entries(nextLayout.cards)) {
+        if (card.customName && !mergedLabels[id]) {
+          mergedLabels[id] = card.customName;
+        }
+      }
+      if (Object.keys(mergedLabels).length > 0) {
+        nextLayout.deviceLabels = mergedLabels;
+      }
       latestLayoutRef.current = nextLayout;
       layoutDirtyRef.current = false;
       setLayout(nextLayout);
       syncSwitchTargets(nextLayout);
+      void window.stageMonitor
+        .syncShowMeta(nextLayout.watchedIps || [], nextLayout.deviceLabels || {})
+        .catch(() => {});
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load shows and layout');
     }
@@ -204,7 +258,10 @@ export const App: React.FC = () => {
       .catch(() => {});
     void window.stageMonitor.updater
       ?.getState()
-      .then(setUpdateState)
+      .then((st) => {
+        prevUpdateStatusRef.current = st?.status;
+        setUpdateState(st);
+      })
       .catch(() => {});
 
     const unsubSnap = window.stageMonitor.onSnapshot((snap) => {
@@ -220,6 +277,10 @@ export const App: React.FC = () => {
 
     const unsubUpdater = window.stageMonitor.updater?.onState((st) => {
       setUpdateState(st);
+      if (st.status === 'available' && prevUpdateStatusRef.current !== 'available') {
+        showToast(`Update v${st.availableVersion || 'new'} available — click version pill to install`);
+      }
+      prevUpdateStatusRef.current = st.status;
     });
 
     const tcTimer = window.setInterval(() => {
@@ -264,6 +325,42 @@ export const App: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [snapshot?.showMode]);
+
+  useEffect(() => {
+    if (!snapshot?.running) {
+      alertHydratedRef.current = false;
+      prevProblemKeysRef.current = new Set();
+      return;
+    }
+    const curKeys = new Set<string>();
+    for (const f of snapshot.findings) {
+      if (f.severity === 'problem') curKeys.add(f.id);
+    }
+    for (const f of evaluateBaselineDiff(snapshot, layout.baseline)) {
+      if (f.severity === 'problem') curKeys.add(f.id);
+    }
+    for (const d of snapshot.devices) {
+      if (d.watched && (!d.online || d.danteOffline)) {
+        curKeys.add(`watch-off:${d.ip}`);
+      }
+    }
+    if (!alertHydratedRef.current) {
+      alertHydratedRef.current = true;
+      prevProblemKeysRef.current = curKeys;
+      return;
+    }
+    let hasNewProblem = false;
+    for (const k of curKeys) {
+      if (!prevProblemKeysRef.current.has(k)) {
+        hasNewProblem = true;
+        break;
+      }
+    }
+    prevProblemKeysRef.current = curKeys;
+    if (hasNewProblem && !alertMuted) {
+      playAlertChime('problem');
+    }
+  }, [alertMuted, layout.baseline, snapshot]);
 
   const handleLayoutChange = useCallback(
     (nextLayout: ShowLayout) => {
@@ -345,12 +442,87 @@ export const App: React.FC = () => {
     setView(snapshot?.scan ? 'results' : 'setup');
   }, [snapshot?.scan]);
 
-  const handleToggleWatch = useCallback(async (ip: string, watched: boolean) => {
-    await window.stageMonitor.setDeviceWatched(ip, watched);
+  useEffect(() => {
+    if (
+      autoStartedRef.current ||
+      !autoStart ||
+      !selectedName ||
+      snapshot?.running ||
+      view !== 'setup'
+    ) {
+      return;
+    }
+    if (!interfaces.some((i) => i.name === selectedName)) return;
+    autoStartedRef.current = true;
+    void startCheck({});
+  }, [autoStart, interfaces, selectedName, snapshot?.running, startCheck, view]);
+
+  const handleSelectName = useCallback((name: string) => {
+    setSelectedName(name);
+    try {
+      localStorage.setItem('sm.lastNic', name);
+    } catch {
+      // ignore
+    }
   }, []);
 
-  const handleUpdateLabel = useCallback(async (ip: string, label: string) => {
-    await window.stageMonitor.setDeviceLabel(ip, label);
+  const handleToggleAutoStart = useCallback((enabled: boolean) => {
+    setAutoStart(enabled);
+    try {
+      localStorage.setItem('sm.autoStart', enabled ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleToggleAlertMuted = useCallback(() => {
+    setAlertMuted((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('sm.alertMuted', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleWatch = useCallback(
+    async (ip: string, watched: boolean) => {
+      await window.stageMonitor.setDeviceWatched(ip, watched);
+      const cur = latestLayoutRef.current;
+      const set = new Set(cur.watchedIps || []);
+      if (watched) set.add(ip);
+      else set.delete(ip);
+      handleLayoutChange({ ...cur, watchedIps: Array.from(set) });
+    },
+    [handleLayoutChange],
+  );
+
+  const handleUpdateLabel = useCallback(
+    async (ip: string, label: string) => {
+      const clean = label.trim().slice(0, 64);
+      await window.stageMonitor.setDeviceLabel(ip, clean);
+      const cur = latestLayoutRef.current;
+      const nextLabels = { ...(cur.deviceLabels || {}) };
+      if (clean) nextLabels[ip] = clean;
+      else delete nextLabels[ip];
+      const nextCards = { ...cur.cards };
+      if (nextCards[ip]?.customName) {
+        const { customName: _c, ...rest } = nextCards[ip];
+        nextCards[ip] = rest;
+      }
+      handleLayoutChange({
+        ...cur,
+        cards: nextCards,
+        deviceLabels: nextLabels,
+      });
+    },
+    [handleLayoutChange],
+  );
+
+  const handleOpenWebUi = useCallback((ip: string) => {
+    void window.stageMonitor?.openDeviceWebUi(ip).catch(() => {});
   }, []);
 
   const handleToggleShowMode = useCallback(async () => {
@@ -400,6 +572,8 @@ export const App: React.FC = () => {
           activeShowName={activeShowName}
           hasResults={hasResults}
           isScanning={view === 'scanning'}
+          alertMuted={alertMuted}
+          onToggleAlertMuted={handleToggleAlertMuted}
           onToggleShowMode={() => void handleToggleShowMode()}
           updateState={updateState}
           onCheckUpdates={handleCheckUpdates}
@@ -412,7 +586,7 @@ export const App: React.FC = () => {
         <SetupView
           interfaces={interfaces}
           selectedName={selectedName}
-          onSelectName={setSelectedName}
+          onSelectName={handleSelectName}
           onRefresh={() => void loadInterfaces()}
           refreshing={refreshing}
           onStartCheck={(opts) => void startCheck(opts)}
@@ -422,6 +596,8 @@ export const App: React.FC = () => {
           selectedLtcDevice={ltcDeviceId}
           selectedLtcChannel={ltcChannel}
           onChangeLtc={(devId, ch) => void handleChangeLtc(devId, ch)}
+          autoStart={autoStart}
+          onToggleAutoStart={handleToggleAutoStart}
         />
       )}
 
@@ -434,8 +610,7 @@ export const App: React.FC = () => {
           snapshot={snapshot}
           onRunAgain={() => void startCheck(lastOptions)}
           onOpenSignalMap={() => setView('map')}
-          onToggleWatch={(ip, w) => void handleToggleWatch(ip, w)}
-          onUpdateLabel={(ip, l) => void handleUpdateLabel(ip, l)}
+          onOpenDevices={() => setView('devices')}
           onExportReport={(fmt) => void handleExportReport(fmt)}
         />
       )}
@@ -444,9 +619,13 @@ export const App: React.FC = () => {
         <SignalMapView
           snapshot={snapshot}
           layout={layout}
+          activeShowName={activeShowName}
+          alertMuted={alertMuted}
+          onToggleAlertMuted={handleToggleAlertMuted}
           onChangeLayout={handleLayoutChange}
           onToggleWatch={(ip, w) => void handleToggleWatch(ip, w)}
           onUpdateLabel={(ip, l) => void handleUpdateLabel(ip, l)}
+          onOpenWebUi={handleOpenWebUi}
           onSaveTemplateFromMap={() => {
             const tplName = `${activeShowName} Template`;
             void window.stageMonitor.shows.saveTemplate(tplName, layout).then(async () => {
@@ -454,6 +633,7 @@ export const App: React.FC = () => {
               showToast(`Saved template "${tplName}"`);
             });
           }}
+          onNotify={showToast}
           onExitShowMode={() => void window.stageMonitor.setShowMode(false)}
         />
       )}
@@ -464,6 +644,7 @@ export const App: React.FC = () => {
           onRunCheck={() => void startCheck(lastOptions)}
           onToggleWatch={(ip, w) => void handleToggleWatch(ip, w)}
           onUpdateLabel={(ip, l) => void handleUpdateLabel(ip, l)}
+          onOpenWebUi={handleOpenWebUi}
           onExitShowMode={() => void window.stageMonitor.setShowMode(false)}
         />
       )}

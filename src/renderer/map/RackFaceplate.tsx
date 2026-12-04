@@ -1,6 +1,12 @@
 import React from 'react';
-import type { RackLayout, SwitchState } from '../../shared/types';
-import { RACK_HEAD_H, RACK_UNIT_H, RACK_W, SWITCH_MODELS } from './signalMapHelpers';
+import type { DiscoveredDevice, RackLayout, SwitchState } from '../../shared/types';
+import {
+  RACK_HEAD_H,
+  RACK_UNIT_H,
+  RACK_W,
+  SWITCH_MODELS,
+  switchModelSupportsSnmp,
+} from './signalMapHelpers';
 
 interface RackFaceplateProps {
   rack: RackLayout;
@@ -10,6 +16,7 @@ interface RackFaceplateProps {
   selectedUnitId: string | null;
   selectedPort: { unitId: string; portNum: number } | null;
   switchStateByIp: Map<string, SwitchState>;
+  deviceByIp: Map<string, DiscoveredDevice>;
   isRenaming: boolean;
   renameDraft: string;
   onChangeRenameDraft: (val: string) => void;
@@ -31,6 +38,7 @@ export const RackFaceplate: React.FC<RackFaceplateProps> = React.memo(({
   selectedUnitId,
   selectedPort,
   switchStateByIp,
+  deviceByIp,
   isRenaming,
   renameDraft,
   onChangeRenameDraft,
@@ -43,7 +51,7 @@ export const RackFaceplate: React.FC<RackFaceplateProps> = React.memo(({
   onWireEndpointClick,
   onWireEndpointDrop,
 }) => {
-  const slots = Math.max(2, rack.size, rack.units.length);
+  const slots = Math.max(1, rack.size, rack.units.length);
   const totalHeight = RACK_HEAD_H + slots * RACK_UNIT_H + 14;
   const emptySlots = Math.max(0, slots - rack.units.length);
 
@@ -101,6 +109,27 @@ export const RackFaceplate: React.FC<RackFaceplateProps> = React.memo(({
           {rack.units.map((unit) => {
             const isUnitSel = selectedUnitId === unit.id;
             const swState = unit.linkedIp ? switchStateByIp.get(unit.linkedIp) : undefined;
+            const linkedDev = unit.linkedIp ? deviceByIp.get(unit.linkedIp) : undefined;
+            const snmpSupported = unit.type === 'switch' && switchModelSupportsSnmp(unit.model);
+            const isOffline = Boolean(linkedDev && (!linkedDev.online || linkedDev.danteOffline));
+            const tagStatus: 'ok' | 'err' | '' = swState?.ok
+              ? 'ok'
+              : linkedDev
+                ? isOffline
+                  ? 'err'
+                  : 'ok'
+                : swState && snmpSupported
+                  ? 'err'
+                  : '';
+            const tagTitle = swState?.ok
+              ? 'SNMP connected'
+              : linkedDev
+                ? isOffline
+                  ? 'Offline (Ping unreachable)'
+                  : `Online via Ping${linkedDev.latencyMs !== null ? ` · ${linkedDev.latencyMs} ms` : ''}`
+                : snmpSupported && swState
+                  ? swState.error || 'SNMP unreachable'
+                  : 'Waiting for device...';
             const modelDef = unit.model
               ? SWITCH_MODELS.find((m) => m.id === unit.model)
               : undefined;
@@ -117,7 +146,9 @@ export const RackFaceplate: React.FC<RackFaceplateProps> = React.memo(({
               const isPortSel =
                 selectedPort?.unitId === unit.id && selectedPort?.portNum === portNum;
               let cls = 'led-unknown';
-              let title = `Port ${portNum}${isSfp ? ' (SFP)' : ''}`;
+              let title = !snmpSupported
+                ? `Port ${portNum} (No SNMP telemetry on this model — click to view switch or wire cable)`
+                : `Port ${portNum}${isSfp ? ' (SFP)' : ''}`;
               if (p) {
                 if (!p.up) {
                   cls = p.downSince ? 'led-down' : 'led-off';
@@ -162,7 +193,7 @@ export const RackFaceplate: React.FC<RackFaceplateProps> = React.memo(({
             return (
               <div
                 key={unit.id}
-                className={`rack-unit faceplate-${unit.type} ${isUnitSel ? 'selected' : ''}`}
+                className={`rack-unit faceplate-${unit.type} ${isUnitSel ? 'selected' : ''} ${isOffline ? 'unit-offline' : ''}`}
                 style={{ minHeight: RACK_UNIT_H - 4 }}
                 onMouseEnter={() => onHoverEntity(unit.id)}
                 onMouseLeave={() => onHoverEntity(null)}
@@ -188,9 +219,8 @@ export const RackFaceplate: React.FC<RackFaceplateProps> = React.memo(({
                     <span className="mono rack-unit-tag">
                       {unit.linkedIp ? (
                         <span
-                          className={`snmp-tag ${
-                            swState?.ok ? 'ok' : swState ? 'err' : ''
-                          }`}
+                          className={`snmp-tag ${tagStatus}`}
+                          title={tagTitle}
                         >
                           {unit.linkedIp}
                         </span>

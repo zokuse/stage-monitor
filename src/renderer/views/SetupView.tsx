@@ -1,14 +1,10 @@
 import React, { useState } from 'react';
 import {
-  Activity,
-  AlertTriangle,
   Cable,
   Clock,
   Cpu,
-  Network,
   Play,
   RefreshCw,
-  ShieldAlert,
   Wifi,
 } from 'lucide-react';
 import type { CheckOptions, NetworkInterfaceInfo, TimecodeSnapshot } from '../../shared/types';
@@ -27,6 +23,8 @@ interface SetupViewProps {
   selectedLtcDevice: string;
   selectedLtcChannel: number;
   onChangeLtc: (deviceId: string, channel: number) => void;
+  autoStart: boolean;
+  onToggleAutoStart: (enabled: boolean) => void;
 }
 
 export const SetupView: React.FC<SetupViewProps> = ({
@@ -42,6 +40,8 @@ export const SetupView: React.FC<SetupViewProps> = ({
   selectedLtcDevice,
   selectedLtcChannel,
   onChangeLtc,
+  autoStart,
+  onToggleAutoStart,
 }) => {
   const [extraOscInput, setExtraOscInput] = useState('');
   const [sacnUniverses, setSacnUniverses] = useState(256);
@@ -219,6 +219,14 @@ export const SetupView: React.FC<SetupViewProps> = ({
               <Play size={17} fill="currentColor" />
               Start Pre-Show Check
             </button>
+            <label className="chk" style={{ marginTop: 2 }}>
+              <input
+                type="checkbox"
+                checked={autoStart}
+                onChange={(e) => onToggleAutoStart(e.target.checked)}
+              />
+              Auto-start check on launch with this adapter
+            </label>
           </div>
 
           <div className="options-panel" style={{ marginTop: 0 }}>
@@ -270,44 +278,9 @@ export const SetupView: React.FC<SetupViewProps> = ({
         </div>
       </div>
 
-      <h2>What StageMonitor checks</h2>
-      <div className="capabilities-grid">
-        <div className="cap-card">
-          <h3>
-            <Network size={15} color="var(--accent)" /> Adapter &amp; Conflicts
-          </h3>
-          <p>
-            Flags 169.254.x.x link-local IPs, Wi-Fi, dual-homed adapters, off-subnet gear, and
-            duplicate IP/MAC collisions.
-          </p>
-        </div>
-        <div className="cap-card">
-          <h3>
-            <AlertTriangle size={15} color="var(--warn)" /> Lighting &amp; Video
-          </h3>
-          <p>
-            Tracks Art-Net, sACN, KiNET, PSN, CITP, and OSC; detects dual senders, sACN priority
-            clashes, and dropped universes.
-          </p>
-        </div>
-        <div className="cap-card">
-          <h3>
-            <Activity size={15} color="var(--ok)" /> Sound &amp; Timecode
-          </h3>
-          <p>
-            Discovers Dante, NDI, QLab, and Ravenna via mDNS/SAP; monitors PTPv1/v2 clocks, MTC,
-            and SMPTE LTC audio.
-          </p>
-        </div>
-        <div className="cap-card">
-          <h3>
-            <ShieldAlert size={15} color="var(--info)" /> Signal Map &amp; SNMP
-          </h3>
-          <p>
-            Build interactive FOH/Stage signal maps with 19&quot; racks, cable routing, and live
-            SNMP v2c switch port &amp; PoE telemetry.
-          </p>
-        </div>
+      <div className="protocol-strip">
+        Passive listeners: Art-Net 6454 · sACN 5568 · KiNET 6038 · PSN 56565 · CITP 4809 · OSC ·
+        PTPv1/v2 319/320 · SAP 9875 · mDNS 5353 · SNMP v2c · MTC &amp; LTC Timecode
       </div>
     </div>
   );

@@ -307,7 +307,7 @@ function bootstrapMain(): void {
     }
     createWindow();
     setTimeout(() => warmOuiCache(), 800);
-    updater.scheduleStartupCheck(6000);
+    updater.scheduleStartupCheck(4000);
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
@@ -380,9 +380,24 @@ function bootstrapMain(): void {
     monitor.setDeviceLabel(String(ip || ''), String(label || '')),
   );
 
+  ipcMain.handle('device:syncMeta', (_event, watchedIps: string[], deviceLabels: Record<string, string>) => {
+    monitor.syncShowMeta(
+      Array.isArray(watchedIps) ? watchedIps : [],
+      deviceLabels && typeof deviceLabels === 'object' ? deviceLabels : {},
+    );
+    return true;
+  });
+
   ipcMain.handle('device:rackIps', (_event, ips: string[]) =>
     monitor.setRackIps(Array.isArray(ips) ? ips : []),
   );
+
+  ipcMain.handle('device:openWebUi', async (_event, rawIp: string) => {
+    const ip = String(rawIp || '').trim();
+    if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) return false;
+    await shell.openExternal(`http://${ip}`);
+    return true;
+  });
 
   ipcMain.handle('app:showMode', (_event, enabled: boolean) => {
     applyShowMode(Boolean(enabled));
@@ -399,9 +414,9 @@ function bootstrapMain(): void {
     return true;
   });
 
-  ipcMain.handle('snmp:sweep', async () => {
+  ipcMain.handle('snmp:sweep', async (_event, community?: string) => {
     try {
-      return await monitor.sweepSnmp(true);
+      return await monitor.sweepSnmp(true, typeof community === 'string' ? community : undefined);
     } catch {
       return [];
     }
@@ -466,6 +481,32 @@ function bootstrapMain(): void {
   );
   ipcMain.handle('templates:get', (_e, id: string) => getStore().getTemplate(id));
   ipcMain.handle('templates:delete', (_e, id: string) => getStore().deleteTemplate(id));
+
+  ipcMain.handle('map:exportPng', async (_event, pngDataUrl: string) => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return { saved: false, error: 'Window unavailable' };
+    }
+    const raw = String(pngDataUrl || '');
+    const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(raw);
+    if (!match) {
+      return { saved: false, error: 'Invalid PNG image data' };
+    }
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: 'Export Signal Map PNG',
+      defaultPath: `StageMonitor-map-${timestampSlug()}.png`,
+      filters: [{ name: 'PNG Image', extensions: ['png'] }],
+    });
+    if (result.canceled || !result.filePath) {
+      return { saved: false };
+    }
+    try {
+      fs.writeFileSync(result.filePath, Buffer.from(match[1], 'base64'));
+      shell.showItemInFolder(result.filePath);
+      return { saved: true, filePath: result.filePath };
+    } catch (err) {
+      return { saved: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
 
   ipcMain.handle('log:export', async (_event, text: string) => {
     if (!mainWindow || mainWindow.isDestroyed()) {

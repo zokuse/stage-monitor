@@ -12,6 +12,8 @@ import {
   Server,
   Settings2,
   ShieldCheck,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import type { DiagnosticSeverity, MonitorSnapshot, UpdateState } from '../../shared/types';
 
@@ -24,6 +26,8 @@ interface TopBarProps {
   activeShowName: string;
   hasResults: boolean;
   isScanning: boolean;
+  alertMuted: boolean;
+  onToggleAlertMuted: () => void;
   onToggleShowMode: () => void;
   updateState: UpdateState | null;
   onCheckUpdates: () => void;
@@ -51,6 +55,8 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
   activeShowName,
   hasResults,
   isScanning,
+  alertMuted,
+  onToggleAlertMuted,
   onToggleShowMode,
   updateState,
   onCheckUpdates,
@@ -310,6 +316,16 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
             )}
           </div>
         )}
+
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost"
+          onClick={onToggleAlertMuted}
+          title={alertMuted ? 'Unmute disconnect/problem alert chime' : 'Mute disconnect/problem alert chime'}
+          aria-label={alertMuted ? 'Unmute alert sound' : 'Mute alert sound'}
+        >
+          {alertMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+        </button>
 
         <button
           type="button"

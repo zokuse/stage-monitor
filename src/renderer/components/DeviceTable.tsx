@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Pin, PinOff, Search } from 'lucide-react';
+import { ExternalLink, Pin, PinOff, Search } from 'lucide-react';
 import type { DiscoveredDevice } from '../../shared/types';
 
 interface DeviceTableProps {
   devices: DiscoveredDevice[];
   onToggleWatch: (ip: string, watched: boolean) => void;
   onUpdateLabel: (ip: string, label: string) => void;
+  onOpenWebUi?: (ip: string) => void;
 }
 
 type FilterMode = 'all' | 'issues' | 'watched' | 'offsubnet';
@@ -14,6 +15,7 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
   devices,
   onToggleWatch,
   onUpdateLabel,
+  onOpenWebUi,
 }) => {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');
@@ -147,6 +149,17 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                         <span className="mono" style={{ fontWeight: 600 }}>
                           {dev.ip}
                         </span>
+                        {!dev.isSelf && onOpenWebUi && (
+                          <button
+                            type="button"
+                            className="icon-link-btn"
+                            onClick={() => onOpenWebUi(dev.ip)}
+                            title={`Open http://${dev.ip}`}
+                            aria-label={`Open web UI for ${dev.ip}`}
+                          >
+                            <ExternalLink size={12} />
+                          </button>
+                        )}
                         {dev.isSelf && <span className="badge badge-info">THIS PC</span>}
                         {!dev.onAnyAdapterSubnet && (
                           <span className="badge badge-warn">Off-Subnet</span>

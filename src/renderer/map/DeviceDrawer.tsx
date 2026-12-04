@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pin, PinOff, X } from 'lucide-react';
+import { ExternalLink, Pin, PinOff, Trash2, X } from 'lucide-react';
 import type { MonitorSnapshot, ShowLayout } from '../../shared/types';
 import { resolveDeptColors, type MapCardModel } from './signalMapHelpers';
 import { DeviceIcon } from './DeviceIcons';
@@ -11,6 +11,8 @@ interface DeviceDrawerProps {
   onClose: () => void;
   onToggleWatch: (ip: string, watched: boolean) => void;
   onUpdateLabel: (ip: string, label: string) => void;
+  onOpenWebUi: (ip: string) => void;
+  onRemovePlannedDevice: (ip: string) => void;
 }
 
 export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
@@ -20,6 +22,8 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
   onClose,
   onToggleWatch,
   onUpdateLabel,
+  onOpenWebUi,
+  onRemovePlannedDevice,
 }) => {
   if (!card) return null;
 
@@ -87,10 +91,40 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
       <div className="drawer-body">
         <div className="drawer-status-row">
           <span className={`badge badge-${card.statusSeverity}`}>
-            {card.offline ? 'OFFLINE' : card.statusText}
+            {card.offline ? (card.isPlanned ? 'PLANNED · OFFLINE' : 'OFFLINE') : card.statusText}
           </span>
-          <span className={`dept-tag dept-${card.dept}`}>{card.dept}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {!card.isVirtual && !card.isSelf && /^\d+\.\d+\.\d+\.\d+$/.test(card.ip) && (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => onOpenWebUi(card.ip)}
+                title={`Open http://${card.ip} in browser`}
+              >
+                <ExternalLink size={12} /> Web UI
+              </button>
+            )}
+            <span className={`dept-tag dept-${card.dept}`}>{card.dept}</span>
+          </div>
         </div>
+
+        {card.isPlanned && (
+          <div className="drawer-section">
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>
+              Waiting for {card.ip} to come online on the show network. It will turn green automatically once reachable.
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              onClick={() => {
+                onRemovePlannedDevice(card.ip);
+                onClose();
+              }}
+            >
+              <Trash2 size={12} /> Remove Planned Device
+            </button>
+          </div>
+        )}
 
         {dev && !card.isSelf && (
           <div className="drawer-section">
@@ -101,7 +135,7 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
                 className="input"
                 style={{ flex: 1 }}
                 placeholder="Custom device label..."
-                defaultValue={dev.label}
+                defaultValue={layout.deviceLabels?.[card.ip] || dev.label}
                 onBlur={(e) => onUpdateLabel(card.ip, e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') e.currentTarget.blur();
@@ -137,8 +171,25 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
                 {dev.mask ? `${dev.mask} (${dev.maskSource || 'device'})` : snapshot.iface?.netmask || '—'}
               </span>
               <span>Latency (RTT)</span>
-              <span className="mono">{dev.latencyMs !== null ? `${dev.latencyMs} ms` : '—'}</span>
+              <span className="mono">
+                {dev.latencyMs !== null ? `${dev.latencyMs} ms` : '—'}
+                {dev.packetLossPct !== undefined ? ` · ${dev.packetLossPct}% loss` : ''}
+              </span>
             </div>
+            {dev.latencyHistory && dev.latencyHistory.length > 0 && (
+              <div className="latency-spark" title="Recent ping probe history (green = reply, red = timeout)">
+                {dev.latencyHistory.map((sample, idx) => {
+                  const h = sample === null ? 100 : Math.min(100, Math.max(22, Math.round((sample / 20) * 100)));
+                  return (
+                    <span
+                      key={idx}
+                      className={`latency-bar ${sample === null ? 'miss' : 'ok'}`}
+                      style={{ height: `${h}%` }}
+                    />
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
