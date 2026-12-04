@@ -1,0 +1,379 @@
+import { BrowserWindow, dialog, shell } from 'electron';
+import fs from 'fs';
+import path from 'path';
+import type {
+  ExportResult,
+  ShowLayout,
+  ShowListResponse,
+  ShowRecord,
+  ShowSummary,
+  TemplateSummary,
+} from '../shared/types';
+
+interface StoredTemplate {
+  id: string;
+  name: string;
+  layout: ShowLayout;
+}
+
+export function createEmptyLayout(): ShowLayout {
+  return {
+    version: 1,
+    cards: {},
+    zones: [],
+    racks: [],
+    cables: [],
+    labels: [],
+  };
+}
+
+export function normalizeLayout(raw: unknown): ShowLayout {
+  const base = createEmptyLayout();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return base;
+  }
+  const obj = raw as Partial<ShowLayout>;
+  const cards =
+    obj.cards && typeof obj.cards === 'object' && !Array.isArray(obj.cards) ? obj.cards : {};
+  const zones = Array.isArray(obj.zones) ? obj.zones : [];
+  const racks = Array.isArray(obj.racks)
+    ? obj.racks
+        .filter((r) => Boolean(r && typeof r === 'object'))
+        .map((r) => ({
+          ...r,
+          units: Array.isArray(r.units) ? r.units : [],
+        }))
+    : [];
+  const cables = Array.isArray(obj.cables) ? obj.cables : [];
+  const labels = Array.isArray(obj.labels) ? obj.labels : [];
+
+  const normalized: ShowLayout = {
+    version: 1,
+    cards,
+    zones,
+    racks,
+    cables,
+    labels,
+  };
+  if (typeof obj.cardScale === 'number' && Number.isFinite(obj.cardScale)) {
+    normalized.cardScale = obj.cardScale;
+  }
+  if (typeof obj.snapGrid === 'boolean') {
+    normalized.snapGrid = obj.snapGrid;
+  }
+  if (obj.bg === null || (obj.bg && typeof obj.bg === 'object' && typeof obj.bg.dataUrl === 'string')) {
+    normalized.bg = obj.bg;
+  }
+  if (obj.colors && typeof obj.colors === 'object' && !Array.isArray(obj.colors)) {
+    normalized.colors = obj.colors;
+  }
+  if (obj.cableLabels === 'issues' || obj.cableLabels === 'all') {
+    normalized.cableLabels = obj.cableLabels;
+  }
+  return normalized;
+}
+
+export class ShowStore {
+  constructor(private readonly userDataDir: string) {}
+
+  private showsDir(): string {
+    return path.join(this.userDataDir, 'shows');
+  }
+
+  private templatesDir(): string {
+    return path.join(this.userDataDir, 'templates');
+  }
+
+  private currentFile(): string {
+    return path.join(this.userDataDir, 'current.json');
+  }
+
+  private safeId(raw: unknown): string | null {
+    const str = String(raw ?? '');
+    return /^[a-z0-9-]{4,40}$/.test(str) ? str : null;
+  }
+
+  private newId(): string {
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  private readJson<T>(file: string): T | null {
+    try {
+      return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  private writeJson(file: string, value: unknown): void {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const data = JSON.stringify(value, null, 2);
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      fs.writeFileSync(tmp, data, 'utf8');
+      fs.renameSync(tmp, file);
+    } catch {
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {
+        // ignore temp cleanup failure
+      }
+      fs.writeFileSync(file, data, 'utf8');
+    }
+  }
+
+  private listJsonDir<T>(dir: string): T[] {
+    try {
+      return fs
+        .readdirSync(dir)
+        .filter((f) => f.endsWith('.json'))
+        .map((f) => this.readJson<T>(path.join(dir, f)))
+        .filter((x): x is T => Boolean(x));
+    } catch {
+      return [];
+    }
+  }
+
+  private layoutStats(layout: ShowLayout | null | undefined): {
+    rackCount: number;
+    switchCount: number;
+    cableCount: number;
+  } {
+    const l = layout || createEmptyLayout();
+    const racks = l.racks || [];
+    const units = racks.flatMap((r) => r.units || []);
+    return {
+      rackCount: racks.length,
+      switchCount: units.filter((u) => u.type === 'switch').length,
+      cableCount: (l.cables || []).length,
+    };
+  }
+
+  public currentId(): string {
+    const cur = this.readJson<{ show?: string }>(this.currentFile());
+    const safe = cur ? this.safeId(cur.show) : null;
+    if (safe && fs.existsSync(path.join(this.showsDir(), `${safe}.json`))) {
+      return safe;
+    }
+
+    const all = this.listJsonDir<ShowRecord>(this.showsDir()).sort((a, b) => b.updated - a.updated);
+    if (all.length > 0) {
+      this.writeJson(this.currentFile(), { show: all[0].id });
+      return all[0].id;
+    }
+
+    const id = this.newId();
+    const initial: ShowRecord = {
+      id,
+      name: 'Default Show',
+      created: Date.now(),
+      updated: Date.now(),
+      network: null,
+      layout: createEmptyLayout(),
+    };
+    this.writeJson(path.join(this.showsDir(), `${id}.json`), initial);
+    this.writeJson(this.currentFile(), { show: id });
+    return id;
+  }
+
+  public list(): ShowListResponse {
+    const cur = this.currentId();
+    const shows: ShowSummary[] = this.listJsonDir<ShowRecord>(this.showsDir())
+      .sort((a, b) => b.updated - a.updated)
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        updated: s.updated,
+        network: s.network || null,
+        ...this.layoutStats(s.layout),
+      }));
+
+    const templates: TemplateSummary[] = this.listJsonDir<StoredTemplate>(this.templatesDir())
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((t) => {
+        const stats = this.layoutStats(t.layout);
+        return {
+          id: t.id,
+          name: t.name,
+          rackCount: stats.rackCount,
+          cableCount: stats.cableCount,
+        };
+      });
+
+    return { currentId: cur, shows, templates };
+  }
+
+  public create(name: string, layout?: ShowLayout | null): string {
+    const id = this.newId();
+    const record: ShowRecord = {
+      id,
+      name: String(name || 'New Show').trim().slice(0, 80) || 'New Show',
+      created: Date.now(),
+      updated: Date.now(),
+      network: null,
+      layout: normalizeLayout(layout),
+    };
+    this.writeJson(path.join(this.showsDir(), `${id}.json`), record);
+    this.writeJson(this.currentFile(), { show: id });
+    return id;
+  }
+
+  public open(rawId: string): boolean {
+    const id = this.safeId(rawId);
+    if (!id || !fs.existsSync(path.join(this.showsDir(), `${id}.json`))) {
+      return false;
+    }
+    this.writeJson(this.currentFile(), { show: id });
+    return true;
+  }
+
+  public rename(rawId: string, name: string): boolean {
+    const id = this.safeId(rawId);
+    if (!id) return false;
+    const file = path.join(this.showsDir(), `${id}.json`);
+    const rec = this.readJson<ShowRecord>(file);
+    if (!rec) return false;
+    rec.name = String(name || rec.name).trim().slice(0, 80) || rec.name;
+    rec.updated = Date.now();
+    this.writeJson(file, rec);
+    return true;
+  }
+
+  public remove(rawId: string): boolean {
+    const id = this.safeId(rawId);
+    if (!id || id === this.currentId()) return false;
+    try {
+      fs.unlinkSync(path.join(this.showsDir(), `${id}.json`));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public setNetwork(network: string): boolean {
+    const id = this.currentId();
+    const file = path.join(this.showsDir(), `${id}.json`);
+    const rec = this.readJson<ShowRecord>(file);
+    if (!rec) return false;
+    rec.network = String(network || '').slice(0, 40) || null;
+    rec.updated = Date.now();
+    this.writeJson(file, rec);
+    return true;
+  }
+
+  public loadLayout(): ShowLayout {
+    const id = this.currentId();
+    const rec = this.readJson<ShowRecord>(path.join(this.showsDir(), `${id}.json`));
+    return normalizeLayout(rec?.layout);
+  }
+
+  public saveLayout(layout: ShowLayout): boolean {
+    const id = this.currentId();
+    const file = path.join(this.showsDir(), `${id}.json`);
+    const rec = this.readJson<ShowRecord>(file) || {
+      id,
+      name: 'Default Show',
+      created: Date.now(),
+      updated: Date.now(),
+      layout: createEmptyLayout(),
+    };
+    rec.layout = normalizeLayout(layout);
+    rec.updated = Date.now();
+    this.writeJson(file, rec);
+    return true;
+  }
+
+  public saveTemplate(name: string, layout: ShowLayout): string {
+    const id = this.newId();
+    const tpl: StoredTemplate = {
+      id,
+      name: String(name || 'Template').trim().slice(0, 80) || 'Template',
+      layout: normalizeLayout(layout),
+    };
+    this.writeJson(path.join(this.templatesDir(), `${id}.json`), tpl);
+    return id;
+  }
+
+  public getTemplate(rawId: string): ShowLayout | null {
+    const id = this.safeId(rawId);
+    if (!id) return null;
+    const tpl = this.readJson<StoredTemplate>(path.join(this.templatesDir(), `${id}.json`));
+    return tpl ? normalizeLayout(tpl.layout) : null;
+  }
+
+  public deleteTemplate(rawId: string): boolean {
+    const id = this.safeId(rawId);
+    if (!id) return false;
+    try {
+      fs.unlinkSync(path.join(this.templatesDir(), `${id}.json`));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public async exportCurrentShow(win: BrowserWindow | null): Promise<ExportResult> {
+    if (!win || win.isDestroyed()) return { saved: false, error: 'Window unavailable' };
+    const id = this.currentId();
+    const rec = this.readJson<ShowRecord>(path.join(this.showsDir(), `${id}.json`));
+    if (!rec) return { saved: false, error: 'No active show' };
+
+    const safeName = (rec.name || 'show').replace(/[^\w\- ]+/g, '').trim() || 'show';
+    const res = await dialog.showSaveDialog(win, {
+      title: 'Export StageMonitor Show',
+      defaultPath: `${safeName}.stagemonitor`,
+      filters: [{ name: 'StageMonitor Show', extensions: ['stagemonitor'] }],
+    });
+
+    if (res.canceled || !res.filePath) return { saved: false };
+
+    try {
+      fs.writeFileSync(
+        res.filePath,
+        JSON.stringify({ format: 'stagemonitor', version: 1, show: rec }, null, 2),
+        'utf8',
+      );
+      shell.showItemInFolder(res.filePath);
+      return { saved: true, filePath: res.filePath };
+    } catch (err) {
+      return { saved: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  public async importShow(
+    win: BrowserWindow | null,
+  ): Promise<{ id?: string; error?: string } | null> {
+    if (!win || win.isDestroyed()) return { error: 'Window unavailable' };
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Import StageMonitor Show',
+      properties: ['openFile'],
+      filters: [{ name: 'StageMonitor Show', extensions: ['stagemonitor', 'json'] }],
+    });
+
+    if (res.canceled || !res.filePaths[0]) return null;
+    try {
+      const stat = fs.statSync(res.filePaths[0]);
+      if (stat.size > 50 * 1024 * 1024) {
+        return { error: 'File exceeds 50 MB size limit.' };
+      }
+      const parsed = this.readJson<{ format?: string; show?: ShowRecord }>(res.filePaths[0]);
+      if (!parsed || parsed.format !== 'stagemonitor' || !parsed.show) {
+        return { error: 'Not a valid StageMonitor show file.' };
+      }
+      const id = this.newId();
+      const imported: ShowRecord = {
+        id,
+        name: String(parsed.show.name || 'Imported Show').slice(0, 80),
+        created: Date.now(),
+        updated: Date.now(),
+        network: parsed.show.network || null,
+        layout: normalizeLayout(parsed.show.layout),
+      };
+      this.writeJson(path.join(this.showsDir(), `${id}.json`), imported);
+      this.writeJson(this.currentFile(), { show: id });
+      return { id };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+}

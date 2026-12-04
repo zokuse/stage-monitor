@@ -1,0 +1,1000 @@
+import type {
+  CableLayout,
+  CableSignal,
+  Department,
+  DeviceKind,
+  DiagnosticFinding,
+  DiagnosticSeverity,
+  DiscoveredDevice,
+  MonitorSnapshot,
+  RackLayout,
+  RackUnit,
+  RackUnitType,
+  ShowLayout,
+} from '../../shared/types';
+
+export const CARD_W = 228;
+export const CARD_H = 104;
+export const RACK_W = 368;
+export const RACK_HEAD_H = 42;
+export const RACK_UNIT_H = 52;
+
+export const DEPT_COLORS: Record<Department, string> = {
+  lighting: '#F59E0B',
+  sound: '#38BDF8',
+  video: '#A78BFA',
+  timecode: '#34D399',
+  network: '#94A3B8',
+};
+
+export const SWATCH_COLORS = [
+  '#38BDF8',
+  '#F59E0B',
+  '#34D399',
+  '#A78BFA',
+  '#FB7185',
+  '#94A3B8',
+];
+
+export const CABLE_SIGNALS: Array<{ id: CableSignal; label: string; color: string }> = [
+  { id: 'network', label: 'Network / Ethernet', color: '#38BDF8' },
+  { id: 'dmx', label: 'DMX512', color: '#F59E0B' },
+  { id: 'audio', label: 'Audio / Dante', color: '#34D399' },
+  { id: 'video', label: 'Video / SDI / NDI', color: '#A78BFA' },
+  { id: 'timecode', label: 'Timecode', color: '#FB7185' },
+  { id: 'power', label: 'Power', color: '#94A3B8' },
+];
+
+export interface SwitchCatalogEntry {
+  id: string;
+  name: string;
+  ports: number;
+  sfpCount?: number;
+}
+
+export const SWITCH_MODELS: SwitchCatalogEntry[] = [
+  { id: 'gigacore10', name: 'Luminex GigaCore 10', ports: 10, sfpCount: 2 },
+  { id: 'gigacore16', name: 'Luminex GigaCore 16', ports: 16, sfpCount: 4 },
+  { id: 'gigacore26i', name: 'Luminex GigaCore 26i', ports: 26, sfpCount: 6 },
+  { id: 'gigacore30i', name: 'Luminex GigaCore 30i', ports: 30, sfpCount: 6 },
+  { id: 'm4250-10', name: 'Netgear M4250-10G2F', ports: 10, sfpCount: 2 },
+  { id: 'cbs350-8p', name: 'Cisco CBS350-8P', ports: 10, sfpCount: 2 },
+  { id: 'dgs1210-10p', name: 'D-Link DGS-1210-10P', ports: 10, sfpCount: 2 },
+  { id: 'dgs1210-28p', name: 'D-Link DGS-1210-28P', ports: 28, sfpCount: 4 },
+  { id: 'tl-sg2210p', name: 'TP-Link TL-SG2210P', ports: 10, sfpCount: 2 },
+  { id: 'gen5', name: 'Generic 5-port', ports: 5 },
+  { id: 'gen8', name: 'Generic 8-port', ports: 8 },
+  { id: 'gen16', name: 'Generic 16-port', ports: 16 },
+  { id: 'gen24', name: 'Generic 24-port', ports: 24 },
+];
+
+export const RACK_UNIT_CATALOG: Array<{ type: RackUnitType; label: string; defaultPorts?: number }> = [
+  { type: 'switch', label: 'Network Switch', defaultPorts: 10 },
+  { type: 'node', label: 'DMX Node', defaultPorts: 4 },
+  { type: 'splitter', label: 'DMX Splitter', defaultPorts: 8 },
+  { type: 'merger', label: 'DMX Merger', defaultPorts: 4 },
+  { type: 'booster', label: 'DMX Booster', defaultPorts: 2 },
+  { type: 'wireless', label: 'Wireless DMX', defaultPorts: 2 },
+  { type: 'patch', label: 'Patch Panel', defaultPorts: 12 },
+  { type: 'distro', label: 'Power Distro' },
+  { type: 'blank', label: 'Blank 1U' },
+  { type: 'device', label: 'Other Device' },
+];
+
+export function guessSwitchModel(descr?: string | null, name?: string | null): string {
+  const txt = `${descr || ''} ${name || ''}`.toLowerCase();
+  if (/gigacore ?30/.test(txt)) return 'gigacore30i';
+  if (/gigacore ?26/.test(txt)) return 'gigacore26i';
+  if (/gigacore ?16/.test(txt)) return 'gigacore16';
+  if (/gigacore ?10|luminex/.test(txt)) return 'gigacore10';
+  if (/m4250|netgear/.test(txt)) return 'm4250-10';
+  if (/cbs350|cisco/.test(txt)) return 'cbs350-8p';
+  if (/1210-28/.test(txt)) return 'dgs1210-28p';
+  if (/1210-10|d-link/.test(txt)) return 'dgs1210-10p';
+  if (/sg2210|tp-?link/.test(txt)) return 'tl-sg2210p';
+  return 'gen16';
+}
+
+export interface DmxPortBadge {
+  port: number;
+  universe: number;
+  active: boolean;
+  merging: boolean;
+}
+
+export interface MapCardModel {
+  id: string;
+  ip: string;
+  name: string;
+  sub: string;
+  dept: Department;
+  kind: DeviceKind;
+  statusSeverity: DiagnosticSeverity;
+  statusText: string;
+  subnetText?: string;
+  subnetSeverity?: DiagnosticSeverity;
+  dmxPorts?: DmxPortBadge[];
+  isSelf: boolean;
+  isVirtual: boolean;
+  offline: boolean;
+  device?: DiscoveredDevice;
+}
+
+function summarizeUniverses(unis: number[]): string {
+  const sorted = Array.from(new Set(unis)).sort((a, b) => a - b);
+  if (sorted.length === 0) return '';
+  if (sorted.length <= 3) return `U${sorted.join(', ')}`;
+  return `U${sorted[0]}–${sorted[sorted.length - 1]} (${sorted.length})`;
+}
+
+export function buildMapCards(snap: MonitorSnapshot): MapCardModel[] {
+  const cards: MapCardModel[] = [];
+
+  for (const d of snap.devices) {
+    let statusSeverity: DiagnosticSeverity = 'ok';
+    let statusText = 'Online';
+    let subnetText: string | undefined;
+    let subnetSeverity: DiagnosticSeverity | undefined;
+
+    const artFlows = snap.artnetFlows.filter((f) => f.src === d.ip);
+    const sacnFlows = snap.sacnFlows.filter((f) => f.src === d.ip);
+    const oscFlows = snap.oscFlows.filter((f) => f.src === d.ip);
+
+    const dmxPorts: DmxPortBadge[] | undefined = d.artnet
+      ? d.artnet.ports
+          .filter((p) => p.canOutput)
+          .map((p, idx) => ({
+            port: idx + 1,
+            universe: p.outUniverse,
+            active: p.outputActive,
+            merging: p.merging,
+          }))
+      : undefined;
+
+    if (!d.isSelf && !d.onAnyAdapterSubnet) {
+      subnetText = 'Off-subnet';
+      subnetSeverity = 'warn';
+    } else if (!d.isSelf && snap.iface && d.mask && d.mask !== snap.iface.netmask) {
+      subnetText = `Mask ${d.mask}`;
+      subnetSeverity = 'warn';
+    }
+
+    if (d.macHistory.length > 1) {
+      statusSeverity = 'problem';
+      statusText = 'IP Conflict!';
+    } else if (!d.online || d.danteOffline) {
+      statusSeverity = 'problem';
+      statusText = 'Offline';
+    } else if (!d.onAnyAdapterSubnet && !d.isSelf) {
+      statusSeverity = 'warn';
+      statusText = 'Wrong subnet';
+    } else if (artFlows.length > 0) {
+      const anyStopped = artFlows.some((f) => !f.active);
+      statusSeverity = anyStopped ? 'warn' : 'ok';
+      const uStr = summarizeUniverses(artFlows.map((f) => f.universe));
+      const rate = Math.max(...artFlows.map((f) => f.rate));
+      statusText = anyStopped ? `Art-Net ${uStr} stopped` : `Art-Net ${uStr} · ${rate} Hz`;
+    } else if (sacnFlows.length > 0) {
+      const anyStopped = sacnFlows.some((f) => !f.active);
+      statusSeverity = anyStopped ? 'warn' : 'ok';
+      const uStr = summarizeUniverses(sacnFlows.map((f) => f.universe));
+      const rate = Math.max(...sacnFlows.map((f) => f.rate));
+      statusText = anyStopped ? `sACN ${uStr} stopped` : `sACN ${uStr} · ${rate} Hz`;
+    } else if (oscFlows.length > 0) {
+      const anyActive = oscFlows.some((f) => f.active);
+      statusSeverity = anyActive ? 'ok' : 'warn';
+      statusText = anyActive ? 'OSC active' : 'OSC quiet';
+    } else if (d.dante) {
+      const isLeader = snap.ptpClocks.some((c) => c.src === d.ip && !c.stopped && c.version === 1);
+      statusSeverity = 'ok';
+      statusText = isLeader ? 'Dante · Clock Leader' : 'Dante Online';
+    } else if (d.artnet) {
+      const merging = d.artnet.ports.some((p) => p.merging);
+      statusSeverity = merging ? 'warn' : 'ok';
+      statusText = merging ? 'Merging DMX' : `Art-Net ${d.artnet.style}`;
+    } else if (d.isSelf) {
+      statusSeverity = 'ok';
+      statusText = snap.iface ? `${snap.iface.label} · Monitor` : 'This Computer';
+    } else if (d.latencyMs !== null) {
+      statusText = `Online · ${d.latencyMs} ms`;
+    }
+
+    cards.push({
+      id: d.ip,
+      ip: d.ip,
+      name: d.displayName,
+      sub: d.vendor && !d.isSelf ? `${d.vendor.slice(0, 26)} · ${d.ip}` : d.ip,
+      dept: d.department,
+      kind: d.kind,
+      statusSeverity,
+      statusText,
+      subnetText,
+      subnetSeverity,
+      dmxPorts: dmxPorts && dmxPorts.length > 0 ? dmxPorts : undefined,
+      isSelf: d.isSelf,
+      isVirtual: false,
+      offline: !d.online || Boolean(d.danteOffline),
+      device: d,
+    });
+  }
+
+  for (const m of snap.timecode.mtc.filter((x) => x.seen)) {
+    cards.push({
+      id: `midi:${m.name}`,
+      ip: 'MIDI',
+      name: m.name,
+      sub: 'MTC Timecode Input',
+      dept: 'timecode',
+      kind: 'midi',
+      statusSeverity: m.running ? (m.jumpsRecent > 0 ? 'warn' : 'ok') : 'info',
+      statusText: m.running
+        ? `${m.tc || ''} · ${m.fpsLabel || ''}`
+        : 'Timecode stopped',
+      isSelf: false,
+      isVirtual: true,
+      offline: false,
+    });
+  }
+
+  if (snap.timecode.ltc) {
+    const l = snap.timecode.ltc;
+    cards.push({
+      id: 'ltc:audio',
+      ip: 'AUDIO',
+      name: 'LTC Input',
+      sub: l.deviceLabel,
+      dept: 'timecode',
+      kind: 'iface',
+      statusSeverity: l.running
+        ? l.jumpsRecent > 0
+          ? 'warn'
+          : 'ok'
+        : l.level > 0.01
+          ? 'warn'
+          : 'info',
+      statusText: l.running
+        ? `${l.tc || ''} · ${l.fpsLabel || ''}`
+        : l.level > 0.01
+          ? 'Signal unreadable'
+          : 'No audio signal',
+      isSelf: false,
+      isVirtual: true,
+      offline: false,
+    });
+  }
+
+  return cards;
+}
+
+export function cardDimensions(
+  cardId: string,
+  layout: ShowLayout,
+  hasDmxPorts = false,
+): { w: number; h: number } {
+  const globalScale = layout.cardScale || 1;
+  const itemSize = layout.cards[cardId]?.size || 1;
+  const factor = globalScale * itemSize;
+  const baseH = hasDmxPorts ? CARD_H + 22 : CARD_H;
+  return {
+    w: Math.round(CARD_W * factor),
+    h: Math.round(baseH * factor),
+  };
+}
+
+export function rackRect(r: RackLayout): { x: number; y: number; w: number; h: number } {
+  const slots = Math.max(2, r.size, r.units.length);
+  return {
+    x: r.x,
+    y: r.y,
+    w: RACK_W,
+    h: RACK_HEAD_H + slots * RACK_UNIT_H + 14,
+  };
+}
+
+export function autoPlaceMissingCards(
+  cards: MapCardModel[],
+  layout: ShowLayout,
+): ShowLayout | null {
+  const taken: Array<{ x: number; y: number; w: number; h: number }> = [];
+  for (const c of cards) {
+    const pos = layout.cards[c.id];
+    if (pos) {
+      const dim = cardDimensions(c.id, layout, Boolean(c.dmxPorts?.length));
+      taken.push({ x: pos.x, y: pos.y, w: dim.w, h: dim.h });
+    }
+  }
+  for (const r of layout.racks) {
+    taken.push(rackRect(r));
+  }
+
+  const hits = (
+    a: { x: number; y: number; w: number; h: number },
+    b: { x: number; y: number; w: number; h: number },
+  ) => a.x < b.x + b.w + 16 && b.x < a.x + a.w + 16 && a.y < b.y + b.h + 16 && b.y < a.y + a.h + 16;
+
+  let changed = false;
+  const nextCards = { ...layout.cards };
+
+  for (const c of cards) {
+    if (nextCards[c.id]) continue;
+    const dim = cardDimensions(c.id, layout, Boolean(c.dmxPorts?.length));
+    let placed = false;
+    for (let row = 0; !placed && row < 25; row++) {
+      for (let col = 0; col < 5; col++) {
+        const x = 40 + col * (CARD_W + 30);
+        const y = 40 + row * (CARD_H + 28);
+        const cand = { x, y, w: dim.w, h: dim.h };
+        if (!taken.some((t) => hits(cand, t))) {
+          nextCards[c.id] = { x, y };
+          taken.push(cand);
+          placed = true;
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!placed) {
+      nextCards[c.id] = { x: 40, y: 40 + taken.length * 30 };
+      changed = true;
+    }
+  }
+
+  return changed ? { ...layout, cards: nextCards } : null;
+}
+
+export interface AutoSignalEdge {
+  id: string;
+  fromId: string;
+  fromPort?: number;
+  toId: string;
+  toPort?: number;
+  color: string;
+  label: string;
+  active: boolean;
+  kind?: 'protocol' | 'snmp';
+}
+
+export function deriveAutoEdges(snap: MonitorSnapshot, cards: MapCardModel[]): AutoSignalEdge[] {
+  const cardIds = new Set(cards.map((c) => c.id));
+  const edges: AutoSignalEdge[] = [];
+
+  const artNodes = snap.devices.filter((d) => d.artnet && d.artnet.ports.length > 0);
+  for (const flow of snap.artnetFlows) {
+    if (!cardIds.has(flow.src)) continue;
+    for (const node of artNodes) {
+      if (node.ip === flow.src || !cardIds.has(node.ip)) continue;
+      if (node.artnet?.ports.some((p) => p.canOutput && p.outUniverse === flow.universe)) {
+        edges.push({
+          id: `auto-art-${flow.src}-${node.ip}-${flow.universe}`,
+          fromId: flow.src,
+          toId: node.ip,
+          color: '#F59E0B',
+          label: `Art-Net U${flow.universe}`,
+          active: flow.active,
+          kind: 'protocol',
+        });
+      }
+    }
+  }
+
+  const ptpLeader = snap.ptpClocks.find((c) => c.version === 1 && !c.stopped);
+  if (ptpLeader && cardIds.has(ptpLeader.src)) {
+    for (const d of snap.devices) {
+      if (d.dante && d.ip !== ptpLeader.src && cardIds.has(d.ip)) {
+        edges.push({
+          id: `auto-ptp-${ptpLeader.src}-${d.ip}`,
+          fromId: ptpLeader.src,
+          toId: d.ip,
+          color: '#38BDF8',
+          label: 'Dante Clock',
+          active: true,
+          kind: 'protocol',
+        });
+      }
+    }
+  }
+
+  const selfCard = cards.find((c) => c.isSelf);
+  if (selfCard) {
+    for (const osc of snap.oscFlows) {
+      if (osc.src !== selfCard.id && cardIds.has(osc.src)) {
+        edges.push({
+          id: `auto-osc-${osc.src}-${osc.port}`,
+          fromId: osc.src,
+          toId: selfCard.id,
+          color: '#A78BFA',
+          label: `OSC ${osc.port}`,
+          active: osc.active,
+          kind: 'protocol',
+        });
+      }
+    }
+  }
+
+  return edges;
+}
+
+export function deriveSnmpMacEdges(
+  snap: MonitorSnapshot,
+  layout: ShowLayout,
+  cards: MapCardModel[],
+): AutoSignalEdge[] {
+  const edges: AutoSignalEdge[] = [];
+  const cardIds = new Set(cards.map((c) => c.id));
+  const macToDev = new Map<string, DiscoveredDevice>();
+  for (const d of snap.devices) {
+    if (d.mac && cardIds.has(d.ip)) {
+      macToDev.set(d.mac.toLowerCase(), d);
+    }
+  }
+
+  for (const rack of layout.racks) {
+    for (const unit of rack.units) {
+      if (unit.type !== 'switch' || !unit.linkedIp) continue;
+      const sw = snap.switches.find((s) => s.ip === unit.linkedIp);
+      if (!sw || !sw.ok) continue;
+
+      for (const port of sw.ports) {
+        // Skip trunk/uplink ports with >6 learned MACs to keep the map uncluttered
+        if (!port.up || port.macs.length === 0 || port.macs.length > 6) continue;
+        for (const mac of port.macs) {
+          const dev = macToDev.get(mac.toLowerCase());
+          if (!dev || dev.ip === unit.linkedIp) continue;
+          const speedLabel = port.speed
+            ? port.speed >= 1000
+              ? `${port.speed / 1000}G`
+              : `${port.speed}M`
+            : '';
+          edges.push({
+            id: `snmp-${unit.id}-p${port.n}-${dev.ip}`,
+            fromId: unit.id,
+            fromPort: port.n,
+            toId: dev.ip,
+            color: port.speed && port.speed < 1000 ? '#F59E0B' : '#22C55E',
+            label: speedLabel ? `P${port.n} · ${speedLabel}` : `P${port.n}`,
+            active: true,
+            kind: 'snmp',
+          });
+        }
+      }
+    }
+  }
+
+  return edges;
+}
+
+export function getEndpointBounds(
+  id: string,
+  layout: ShowLayout,
+  cards: MapCardModel[],
+): { x: number; y: number; w: number; h: number } | null {
+  const cardPos = layout.cards[id];
+  if (cardPos) {
+    const model = cards.find((c) => c.id === id);
+    const dim = cardDimensions(id, layout, Boolean(model?.dmxPorts?.length));
+    return { x: cardPos.x, y: cardPos.y, w: dim.w, h: dim.h };
+  }
+  for (const r of layout.racks) {
+    if (r.id === id) {
+      return rackRect(r);
+    }
+    const unitIdx = r.units.findIndex((u) => u.id === id);
+    if (unitIdx !== -1) {
+      return {
+        x: r.x + 9,
+        y: r.y + RACK_HEAD_H + 9 + unitIdx * RACK_UNIT_H,
+        w: RACK_W - 18,
+        h: RACK_UNIT_H - 4,
+      };
+    }
+  }
+  return null;
+}
+
+export function getEndpointAnchor(
+  id: string,
+  portNum: number | undefined,
+  otherCenter: { x: number; y: number } | null,
+  layout: ShowLayout,
+  cards: MapCardModel[],
+): { x: number; y: number; side: 'left' | 'right' } | null {
+  const bounds = getEndpointBounds(id, layout, cards);
+  if (!bounds) return null;
+
+  const cx = bounds.x + bounds.w / 2;
+  const cy = bounds.y + bounds.h / 2;
+  const goRight = otherCenter ? otherCenter.x >= cx : true;
+
+  // If referencing a specific switch port inside a rack unit, offset X slightly along the port strip
+  if (portNum !== undefined) {
+    for (const r of layout.racks) {
+      const unit = r.units.find((u) => u.id === id);
+      if (unit) {
+        const total = Math.max(1, unit.ports || 16);
+        const frac = Math.min(1, Math.max(0, (portNum - 0.5) / total));
+        const px = bounds.x + 12 + frac * Math.max(40, bounds.w - 24);
+        return { x: px, y: bounds.y + bounds.h - 8, side: goRight ? 'right' : 'left' };
+      }
+    }
+  }
+
+  return {
+    x: goRight ? bounds.x + bounds.w : bounds.x,
+    y: cy,
+    side: goRight ? 'right' : 'left',
+  };
+}
+
+export interface CablePathResult {
+  d: string;
+  mid: { x: number; y: number };
+  start: { x: number; y: number };
+  end: { x: number; y: number };
+  bulge: boolean;
+}
+
+export function computeCablePath(
+  a: { x: number; y: number; w: number; h: number },
+  b: { x: number; y: number; w: number; h: number },
+  offsetIndex = 0,
+): CablePathResult {
+  let x0: number;
+  let y0: number;
+  let x3: number;
+  let y3: number;
+  let bulge = false;
+
+  if (b.x >= a.x + a.w + 30) {
+    x0 = a.x + a.w;
+    y0 = a.y + a.h / 2;
+    x3 = b.x;
+    y3 = b.y + b.h / 2;
+  } else if (a.x >= b.x + b.w + 30) {
+    x0 = a.x;
+    y0 = a.y + a.h / 2;
+    x3 = b.x + b.w;
+    y3 = b.y + b.h / 2;
+  } else {
+    x0 = a.x + a.w;
+    y0 = a.y + a.h / 2;
+    x3 = b.x + b.w;
+    y3 = b.y + b.h / 2;
+    bulge = true;
+  }
+
+  const off = offsetIndex * 7;
+  let p1x: number;
+  let p1y: number;
+  let p2x: number;
+  let p2y: number;
+  if (bulge) {
+    const bx = Math.max(x0, x3) + 60 + Math.abs(y3 - y0) * 0.12 + off;
+    p1x = bx;
+    p1y = y0;
+    p2x = bx;
+    p2y = y3;
+  } else {
+    const dx = (x3 - x0) / 2;
+    p1x = x0 + dx;
+    p1y = y0 + off;
+    p2x = x3 - dx;
+    p2y = y3 + off;
+  }
+
+  const midX = (x0 + 3 * p1x + 3 * p2x + x3) / 8;
+  const midY = (y0 + 3 * p1y + 3 * p2y + y3) / 8;
+
+  return {
+    d: `M${x0} ${y0} C ${p1x} ${p1y}, ${p2x} ${p2y}, ${x3} ${y3}`,
+    mid: { x: midX, y: midY },
+    start: { x: x0, y: y0 },
+    end: { x: x3, y: y3 },
+    bulge,
+  };
+}
+
+export function resolveDeptColors(layout: ShowLayout): Record<Department, string> {
+  return {
+    ...DEPT_COLORS,
+    ...(layout.colors || {}),
+  };
+}
+
+export function isDeviceLinkedInRack(ip: string, layout: ShowLayout): boolean {
+  for (const r of layout.racks) {
+    for (const u of r.units) {
+      if (u.linkedIp === ip) return true;
+    }
+  }
+  return false;
+}
+
+export function getVisibleMapCards(
+  allCards: MapCardModel[],
+  layout: ShowLayout,
+): MapCardModel[] {
+  return allCards.filter(
+    (c) => !layout.cards[c.id]?.hidden && !isDeviceLinkedInRack(c.id, layout),
+  );
+}
+
+interface EndpointTargetInfo {
+  name: string;
+  unit?: RackUnit;
+  rack?: RackLayout;
+  device?: DiscoveredDevice;
+}
+
+function resolveEndpointTarget(
+  id: string,
+  snap: MonitorSnapshot,
+  layout: ShowLayout,
+): EndpointTargetInfo | null {
+  const dev = snap.devices.find((d) => d.ip === id);
+  if (dev) {
+    return {
+      name: layout.cards[id]?.customName || dev.displayName,
+      device: dev,
+    };
+  }
+  for (const r of layout.racks) {
+    if (r.id === id) {
+      return { name: r.name, rack: r };
+    }
+    const u = r.units.find((x) => x.id === id);
+    if (u) {
+      const linkedDev = u.linkedIp ? snap.devices.find((d) => d.ip === u.linkedIp) : undefined;
+      return {
+        name: u.name,
+        unit: u,
+        rack: r,
+        device: linkedDev,
+      };
+    }
+  }
+  return null;
+}
+
+const PASSIVE_DMX_TYPES = new Set(['splitter', 'merger', 'booster', 'wireless', 'patch']);
+
+function evaluateDmxOutput(
+  targetId: string,
+  portNum: number | undefined,
+  snap: MonitorSnapshot,
+  layout: ShowLayout,
+  visited = new Set<string>(),
+): 'ok' | 'warn' | 'bad' | 'idle' {
+  const info = resolveEndpointTarget(targetId, snap, layout);
+  if (!info) return 'idle';
+
+  if (info.device) {
+    if (!info.device.online || info.device.danteOffline) return 'bad';
+    if (info.device.artnet) {
+      const hasActiveFlows =
+        snap.artnetFlows.some((f) => f.active) || snap.sacnFlows.some((f) => f.active);
+      const ports = info.device.artnet.ports.filter((p) => p.canOutput);
+      if (ports.length > 0) {
+        const pick = portNum ? [ports[portNum - 1]].filter(Boolean) : ports;
+        if (pick.length === 0) return 'idle';
+        if (pick.some((p) => p.merging)) return 'warn';
+        const anyActive = pick.some((p) => p.outputActive);
+        if (!anyActive && hasActiveFlows) return 'bad';
+        return anyActive ? 'ok' : 'idle';
+      }
+    }
+  }
+
+  if (info.unit && PASSIVE_DMX_TYPES.has(info.unit.type)) {
+    if (visited.has(targetId)) return 'idle';
+    visited.add(targetId);
+    const ins = layout.cables.filter((c) => c.signal === 'dmx' && c.toId === targetId);
+    const statuses = ins.map((c) => evaluateDmxOutput(c.fromId, c.fromPort, snap, layout, visited));
+    if (statuses.includes('ok')) return 'ok';
+    if (statuses.includes('warn')) return 'warn';
+    if (statuses.includes('bad')) return 'bad';
+    return 'idle';
+  }
+
+  return 'idle';
+}
+
+export function evaluateCableStatus(
+  cable: CableLayout,
+  snap: MonitorSnapshot,
+  layout: ShowLayout,
+): 'ok' | 'warn' | 'bad' | 'idle' {
+  const a = resolveEndpointTarget(cable.fromId, snap, layout);
+  const b = resolveEndpointTarget(cable.toId, snap, layout);
+  if (!a || !b) return 'idle';
+
+  const checkSwitchPort = (
+    info: EndpointTargetInfo,
+    portNum?: number,
+  ): { up: boolean; slowed: boolean } | null => {
+    if (!info.unit || info.unit.type !== 'switch' || !info.unit.linkedIp || !portNum) {
+      return null;
+    }
+    const sw = snap.switches.find((s) => s.ip === info.unit!.linkedIp);
+    if (!sw || !sw.ok) return null;
+    const p = sw.ports.find((sp) => sp.n === portNum) || sw.ports[portNum - 1];
+    if (!p) return null;
+    return {
+      up: p.up,
+      slowed: Boolean(p.up && p.prevSpeed && p.speed && p.speed < p.prevSpeed),
+    };
+  };
+
+  const portA = checkSwitchPort(a, cable.fromPort);
+  const portB = checkSwitchPort(b, cable.toPort);
+  if (portA?.up === false || portB?.up === false) {
+    return 'bad';
+  }
+
+  if (a.device && (!a.device.online || a.device.danteOffline)) return 'bad';
+  if (b.device && (!b.device.online || b.device.danteOffline)) return 'bad';
+
+  if (cable.signal === 'dmx') {
+    const dmxSt = evaluateDmxOutput(cable.fromId, cable.fromPort, snap, layout);
+    if (dmxSt !== 'idle' || a.device?.artnet) {
+      return dmxSt;
+    }
+  }
+
+  if (portA?.slowed || portB?.slowed) return 'warn';
+  if (portA?.up === true || portB?.up === true) return 'ok';
+  if (a.device && b.device) return 'ok';
+  return 'idle';
+}
+
+export function formatCableLabel(
+  cable: CableLayout,
+  snap: MonitorSnapshot,
+  layout: ShowLayout,
+): string {
+  if (cable.label) return cable.label;
+  if (cable.signal === 'dmx') {
+    if (!cable.fromPort) return 'DMX';
+    const fromInfo = resolveEndpointTarget(cable.fromId, snap, layout);
+    const outs = fromInfo?.device?.artnet?.ports.filter((p) => p.canOutput) || [];
+    const targetPort = outs[cable.fromPort - 1];
+    return `Out ${cable.fromPort}${targetPort !== undefined ? ` · U${targetPort.outUniverse}` : ''}`;
+  }
+  const pa = cable.fromPort ? `P${cable.fromPort}` : '';
+  const pb = cable.toPort ? `P${cable.toPort}` : '';
+  const sigShort =
+    CABLE_SIGNALS.find((s) => s.id === cable.signal)?.label.split(' ')[0] || 'Network';
+  const base = pa && pb ? `${pa} → ${pb}` : pa || pb || sigShort;
+
+  const getPortSpeed = (id: string, portNum?: number): number | null => {
+    if (!portNum) return null;
+    const info = resolveEndpointTarget(id, snap, layout);
+    if (!info?.unit || info.unit.type !== 'switch' || !info.unit.linkedIp) return null;
+    const sw = snap.switches.find((s) => s.ip === info.unit!.linkedIp);
+    if (!sw || !sw.ok) return null;
+    const p = sw.ports.find((sp) => sp.n === portNum) || sw.ports[portNum - 1];
+    return p && p.up && p.speed ? p.speed : null;
+  };
+
+  const speed = getPortSpeed(cable.fromId, cable.fromPort) ?? getPortSpeed(cable.toId, cable.toPort);
+  if (!speed) return base;
+  const speedStr = speed >= 1000 ? `${speed / 1000} Gb` : `${speed} Mb`;
+  return `${base} · ${speedStr}`;
+}
+
+export function evaluateRackIssues(
+  snap: MonitorSnapshot,
+  layout: ShowLayout,
+): DiagnosticFinding[] {
+  const findings: DiagnosticFinding[] = [];
+
+  for (const cable of layout.cables) {
+    const status = evaluateCableStatus(cable, snap, layout);
+    if (status !== 'bad') continue;
+
+    const a = resolveEndpointTarget(cable.fromId, snap, layout);
+    const b = resolveEndpointTarget(cable.toId, snap, layout);
+    if (!a || !b) continue;
+
+    if (cable.signal === 'dmx') {
+      const passiveTypes = new Set(['splitter', 'merger', 'booster', 'wireless', 'patch']);
+      if (a.unit && passiveTypes.has(a.unit.type)) continue;
+
+      findings.push({
+        id: `rack-dmx-${cable.id}`,
+        category: 'lighting',
+        severity: 'problem',
+        title: `${b.name} has no DMX from ${a.name}`,
+        summary: `DMX cable from ${a.name}${cable.fromPort ? ` Out ${cable.fromPort}` : ''} to ${b.name} is inactive or source is offline.`,
+        why: 'Fixtures downstream of this DMX line will hold last look or go dark if no data is arriving.',
+        remediation: [
+          `Confirm DMX output is enabled on ${a.name}${cable.fromPort ? ` port ${cable.fromPort}` : ''}.`,
+          `Inspect the 5-pin/3-pin XLR cable between ${a.name} and ${b.name}.`,
+        ],
+      });
+    } else {
+      findings.push({
+        id: `rack-link-${cable.id}`,
+        category: 'devices',
+        severity: 'problem',
+        title: `Network link down: ${a.name} ↔ ${b.name}`,
+        summary: `Switch port or endpoint along cable${cable.label ? ` "${cable.label}"` : ''} is down or offline.`,
+        why: 'Downstream stage racks or devices on this trunk are unreachable.',
+        remediation: [
+          'Check Ethernet/fiber patch cables at both ends of this link.',
+          'Verify power and SFP transceivers on both rack units.',
+        ],
+      });
+    }
+  }
+
+  const monitorAgeMs = snap.startedAt !== null ? snap.now - snap.startedAt : 0;
+  if (monitorAgeMs > 25000) {
+    for (const r of layout.racks) {
+      r.units.forEach((u, idx) => {
+        if (!u.linkedIp) return;
+        const dev = snap.devices.find((d) => d.ip === u.linkedIp);
+        if (!dev) {
+          findings.push({
+            id: `rack-missing-${u.id}`,
+            category: 'devices',
+            severity: 'warn',
+            title: `${u.name} not found on the network`,
+            summary: `${r.name} (${idx + 1}U) is linked to ${u.linkedIp}, which has not responded on this adapter.`,
+            why: 'Expected rack hardware has not answered ping, ARP, ArtPoll, mDNS, or SNMP.',
+            remediation: [
+              `Check power and network link on ${u.name}.`,
+              `Verify its IP address is ${u.linkedIp} and on the active show subnet.`,
+            ],
+            affectedIps: [u.linkedIp],
+          });
+        }
+      });
+    }
+  }
+
+  return findings;
+}
+
+export interface BuiltinTemplateItem {
+  id: string;
+  name: string;
+  note: string;
+  layout: ShowLayout;
+}
+
+export function getBuiltinTemplates(): BuiltinTemplateItem[] {
+  const sw = (id: string, name: string, model = 'gigacore10', ports = 10): RackUnit => ({
+    id,
+    type: 'switch',
+    name,
+    model,
+    ports,
+    community: 'public',
+  });
+  const node = (id: string, name: string): RackUnit => ({
+    id,
+    type: 'node',
+    name,
+    ports: 4,
+  });
+  const spl = (id: string, name: string, ways = 6): RackUnit => ({
+    id,
+    type: 'splitter',
+    name,
+    ports: ways,
+    ways,
+  });
+  const distro = (id: string): RackUnit => ({
+    id,
+    type: 'distro',
+    name: 'Power Distro',
+  });
+
+  // Template 1: FOH Switch + Dual Stage Racks
+  const t1: ShowLayout = {
+    version: 1,
+    cards: {},
+    zones: [
+      { id: 'z-foh', name: 'FOH', x: 30, y: 30, w: 420, h: 460, color: '#F59E0B' },
+      { id: 'z-stage', name: 'Stage', x: 520, y: 30, w: 840, h: 520, color: '#38BDF8' },
+    ],
+    racks: [
+      {
+        id: 'rk-foh',
+        name: 'FOH Rack',
+        x: 50,
+        y: 80,
+        size: 4,
+        units: [sw('u-foh-sw', 'FOH Switch'), distro('u-foh-pwr')],
+      },
+      {
+        id: 'rk-sl',
+        name: 'Stage Left',
+        x: 550,
+        y: 80,
+        size: 8,
+        units: [
+          sw('u-sl-sw', 'SL Switch'),
+          node('u-sl-node', 'SL DMX Node'),
+          spl('u-sl-s1', 'SPL-1 (Truss 1)'),
+          spl('u-sl-s2', 'SPL-2 (Truss 2)'),
+          spl('u-sl-s3', 'SPL-3 (Floor)', 8),
+          distro('u-sl-pwr'),
+        ],
+      },
+      {
+        id: 'rk-sr',
+        name: 'Stage Right',
+        x: 960,
+        y: 80,
+        size: 4,
+        units: [
+          sw('u-sr-sw', 'SR Switch'),
+          node('u-sr-node', 'SR DMX Node'),
+          spl('u-sr-s1', 'SPL-4 (Downstage)', 4),
+          distro('u-sr-pwr'),
+        ],
+      },
+    ],
+    cables: [
+      { id: 'c1', fromId: 'u-foh-sw', fromPort: 10, toId: 'u-sl-sw', toPort: 9, signal: 'network', color: '#38BDF8', label: 'FOH Trunk A' },
+      { id: 'c2', fromId: 'u-sl-sw', fromPort: 10, toId: 'u-sr-sw', toPort: 10, signal: 'network', color: '#38BDF8', label: 'Stage Ring' },
+      { id: 'c3', fromId: 'u-sl-sw', fromPort: 3, toId: 'u-sl-node', signal: 'network', color: '#38BDF8' },
+      { id: 'c4', fromId: 'u-sr-sw', fromPort: 3, toId: 'u-sr-node', signal: 'network', color: '#38BDF8' },
+      { id: 'c5', fromId: 'u-sl-node', fromPort: 1, toId: 'u-sl-s1', signal: 'dmx', color: '#F59E0B' },
+      { id: 'c6', fromId: 'u-sl-node', fromPort: 2, toId: 'u-sl-s2', signal: 'dmx', color: '#F59E0B' },
+      { id: 'c7', fromId: 'u-sl-node', fromPort: 3, toId: 'u-sl-s3', signal: 'dmx', color: '#F59E0B' },
+      { id: 'c8', fromId: 'u-sr-node', fromPort: 1, toId: 'u-sr-s1', signal: 'dmx', color: '#F59E0B' },
+    ],
+    labels: [],
+  };
+
+  // Template 2: Direct-to-Stage 8U Rack
+  const t2: ShowLayout = {
+    version: 1,
+    cards: {},
+    zones: [
+      { id: 'z2-foh', name: 'FOH', x: 30, y: 30, w: 360, h: 420, color: '#F59E0B' },
+      { id: 'z2-stg', name: 'Stage Rack', x: 520, y: 30, w: 440, h: 520, color: '#38BDF8' },
+    ],
+    racks: [
+      {
+        id: 'rk-main',
+        name: 'Stage Rack',
+        x: 550,
+        y: 80,
+        size: 8,
+        units: [
+          sw('u2-sw', 'Stage Switch'),
+          node('u2-node', 'Stage DMX Node'),
+          spl('u2-s1', 'SPL-1 (Truss 1)'),
+          spl('u2-s2', 'SPL-2 (Truss 2)'),
+          spl('u2-s3', 'SPL-3 (Floor)'),
+          distro('u2-pwr'),
+        ],
+      },
+    ],
+    cables: [
+      { id: 'c2-1', fromId: 'u2-sw', fromPort: 3, toId: 'u2-node', signal: 'network', color: '#38BDF8' },
+      { id: 'c2-2', fromId: 'u2-node', fromPort: 1, toId: 'u2-s1', signal: 'dmx', color: '#F59E0B' },
+      { id: 'c2-3', fromId: 'u2-node', fromPort: 2, toId: 'u2-s2', signal: 'dmx', color: '#F59E0B' },
+      { id: 'c2-4', fromId: 'u2-node', fromPort: 3, toId: 'u2-s3', signal: 'dmx', color: '#F59E0B' },
+    ],
+    labels: [],
+  };
+
+  return [
+    {
+      id: 'builtin-2racks',
+      name: 'FOH Switch + Dual Stage Racks',
+      note: '4U FOH · 8U Stage Left · 4U Stage Right · Pre-wired trunks & splitters',
+      layout: t1,
+    },
+    {
+      id: 'builtin-direct',
+      name: 'Direct-to-Stage 8U Rack',
+      note: 'Single 8U Stage Rack with Switch, DMX Node, 3 Splitters & Distro',
+      layout: t2,
+    },
+  ];
+}

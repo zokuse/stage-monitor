@@ -1,0 +1,615 @@
+import React from 'react';
+import { ArrowDown, ArrowUp, EyeOff, Image as ImageIcon, Pin, PinOff, Trash2, Zap } from 'lucide-react';
+import type {
+  CableSignal,
+  MapLabel,
+  MonitorSnapshot,
+  RackLayout,
+  ShowLayout,
+  SwitchState,
+} from '../../../shared/types';
+import { CABLE_SIGNALS, SWATCH_COLORS, SWITCH_MODELS, type MapCardModel } from '../signalMapHelpers';
+
+export type MapSelection =
+  | { kind: 'card'; id: string }
+  | { kind: 'zone'; id: string }
+  | { kind: 'rack'; id: string }
+  | { kind: 'unit'; rackId: string; unitId: string }
+  | { kind: 'port'; rackId: string; unitId: string; portNum: number }
+  | { kind: 'cable'; id: string }
+  | { kind: 'label'; id: string }
+  | null;
+
+interface InspectorPanelProps {
+  selection: MapSelection;
+  layout: ShowLayout;
+  snapshot: MonitorSnapshot;
+  cards: MapCardModel[];
+  editing: boolean;
+  onClose: () => void;
+  onCommitLayout: (next: ShowLayout, recordHistory?: boolean) => void;
+  onToggleWatch: (ip: string, watched: boolean) => void;
+  onUpdateLabel: (ip: string, label: string) => void;
+  onStartWireFrom: (id: string, portNum?: number) => void;
+  onDeleteSelection: () => void;
+  onPickCardPhoto: (cardId: string) => void;
+}
+
+export const InspectorPanel: React.FC<InspectorPanelProps> = ({
+  selection,
+  layout,
+  snapshot,
+  cards,
+  editing,
+  onClose,
+  onCommitLayout,
+  onToggleWatch,
+  onUpdateLabel,
+  onStartWireFrom,
+  onDeleteSelection,
+  onPickCardPhoto,
+}) => {
+  if (!selection) return null;
+
+  const renderHeader = (title: string, canDelete = false) => (
+    <div className="inspector-head">
+      <strong style={{ fontSize: 13 }}>{title}</strong>
+      <div style={{ display: 'flex', gap: 4 }}>
+        {canDelete && editing && (
+          <button
+            type="button"
+            className="btn btn-sm btn-danger"
+            onClick={onDeleteSelection}
+            title="Delete"
+          >
+            <Trash2 size={12} />
+          </button>
+        )}
+        <button type="button" className="btn btn-sm btn-ghost" onClick={onClose}>
+          ×
+        </button>
+      </div>
+    </div>
+  );
+
+  if (selection.kind === 'card') {
+    const card = cards.find((c) => c.id === selection.id);
+    if (!card) return null;
+    const cl = layout.cards[card.id] || { x: 40, y: 40 };
+
+    return (
+      <div className="inspector-popover" onMouseDown={(e) => e.stopPropagation()}>
+        {renderHeader(cl.customName || card.name)}
+        <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 8 }}>
+          {card.ip}
+          {card.device?.mac ? ` · ${card.device.mac}` : ''}
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {card.device && !card.isSelf && (
+            <input
+              type="text"
+              className="input"
+              placeholder="Custom device label..."
+              defaultValue={card.device.label}
+              onBlur={(e) => onUpdateLabel(card.ip, e.target.value)}
+            />
+          )}
+
+          {card.device && !card.isSelf && (
+            <button
+              type="button"
+              className={`btn btn-sm ${card.device.watched ? 'btn-primary' : ''}`}
+              onClick={() => onToggleWatch(card.ip, !card.device?.watched)}
+            >
+              {card.device.watched ? <PinOff size={13} /> : <Pin size={13} />}
+              {card.device.watched ? 'Unpin Watchlist' : 'Pin to Watchlist'}
+            </button>
+          )}
+
+          {editing && (
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ flex: 1 }}
+                onClick={() => onStartWireFrom(card.id)}
+              >
+                <Zap size={13} /> Wire Cable
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() =>
+                  onCommitLayout({
+                    ...layout,
+                    cards: { ...layout.cards, [card.id]: { ...cl, hidden: true } },
+                  })
+                }
+                title="Hide card (Auto-arrange unhides all cards)"
+              >
+                <EyeOff size={13} /> Hide
+              </button>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
+            <span style={{ color: 'var(--text-muted)' }}>Card Size</span>
+            <div className="filter-pills">
+              {[
+                { label: 'S', val: 0.85 },
+                { label: 'M', val: 1 },
+                { label: 'L', val: 1.22 },
+              ].map((opt) => (
+                <button
+                  key={opt.label}
+                  type="button"
+                  className={`pill-btn ${(cl.size || 1) === opt.val ? 'active' : ''}`}
+                  onClick={() =>
+                    onCommitLayout({
+                      ...layout,
+                      cards: { ...layout.cards, [card.id]: { ...cl, size: opt.val } },
+                    })
+                  }
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+              {SWATCH_COLORS.map((col) => (
+                <button
+                  key={col}
+                  type="button"
+                  className="swatch-btn"
+                  style={{ background: col }}
+                  onClick={() =>
+                    onCommitLayout({
+                      ...layout,
+                      cards: { ...layout.cards, [card.id]: { ...cl, color: col } },
+                    })
+                  }
+                />
+              ))}
+              <input
+                type="color"
+                value={cl.color || '#38BDF8'}
+                onChange={(e) =>
+                  onCommitLayout(
+                    {
+                      ...layout,
+                      cards: { ...layout.cards, [card.id]: { ...cl, color: e.target.value } },
+                    },
+                    false,
+                  )
+                }
+                title="Custom color"
+                style={{ width: 22, height: 22, border: 'none', background: 'none', padding: 0, cursor: 'pointer' }}
+              />
+            </div>
+
+            <div style={{ display: 'flex', gap: 4 }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => onPickCardPhoto(card.id)}
+                title="Set device photo thumbnail"
+              >
+                <ImageIcon size={12} />
+              </button>
+              {cl.photo && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() =>
+                    onCommitLayout({
+                      ...layout,
+                      cards: { ...layout.cards, [card.id]: { ...cl, photo: null } },
+                    })
+                  }
+                  title="Remove photo"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (selection.kind === 'zone') {
+    const z = layout.zones.find((x) => x.id === selection.id);
+    if (!z) return null;
+    return (
+      <div className="inspector-popover" onMouseDown={(e) => e.stopPropagation()}>
+        {renderHeader(`Zone: ${z.name}`, true)}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <input
+            type="text"
+            className="input"
+            value={z.name}
+            onChange={(e) =>
+              onCommitLayout(
+                {
+                  ...layout,
+                  zones: layout.zones.map((item) =>
+                    item.id === z.id ? { ...item, name: e.target.value } : item,
+                  ),
+                },
+                false,
+              )
+            }
+          />
+          <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+            {SWATCH_COLORS.map((col) => (
+              <button
+                key={col}
+                type="button"
+                className="swatch-btn"
+                style={{ background: col }}
+                onClick={() =>
+                  onCommitLayout({
+                    ...layout,
+                    zones: layout.zones.map((item) =>
+                      item.id === z.id ? { ...item, color: col } : item,
+                    ),
+                  })
+                }
+              />
+            ))}
+            <input
+              type="color"
+              value={z.color}
+              onChange={(e) =>
+                onCommitLayout(
+                  {
+                    ...layout,
+                    zones: layout.zones.map((item) =>
+                      item.id === z.id ? { ...item, color: e.target.value } : item,
+                    ),
+                  },
+                  false,
+                )
+              }
+              style={{ width: 22, height: 22, border: 'none', background: 'none', padding: 0, cursor: 'pointer' }}
+            />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (selection.kind === 'rack') {
+    const r = layout.racks.find((x) => x.id === selection.id);
+    if (!r) return null;
+    const updateRack = (patch: Partial<RackLayout>, rec = true) =>
+      onCommitLayout(
+        { ...layout, racks: layout.racks.map((item) => (item.id === r.id ? { ...item, ...patch } : item)) },
+        rec,
+      );
+
+    return (
+      <div className="inspector-popover" onMouseDown={(e) => e.stopPropagation()}>
+        {renderHeader(`Rack: ${r.name}`, true)}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <input
+            type="text"
+            className="input"
+            value={r.name}
+            onChange={(e) => updateRack({ name: e.target.value }, false)}
+          />
+          <label className="field">
+            <span>Rack Height (U)</span>
+            <select
+              className="select"
+              value={r.size}
+              onChange={(e) => updateRack({ size: Number(e.target.value) })}
+            >
+              {[4, 6, 8, 10, 12, 16, 20, 24].map((u) => (
+                <option key={u} value={u}>
+                  {u}U
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </div>
+    );
+  }
+
+  if (selection.kind === 'unit') {
+    const r = layout.racks.find((x) => x.id === selection.rackId);
+    const uIdx = r?.units.findIndex((x) => x.id === selection.unitId) ?? -1;
+    const u = r && uIdx >= 0 ? r.units[uIdx] : null;
+    if (!r || !u) return null;
+
+    const moveUnit = (dir: -1 | 1) => {
+      const targetIdx = uIdx + dir;
+      if (targetIdx < 0 || targetIdx >= r.units.length) return;
+      const copy = [...r.units];
+      [copy[uIdx], copy[targetIdx]] = [copy[targetIdx], copy[uIdx]];
+      onCommitLayout({
+        ...layout,
+        racks: layout.racks.map((rk) => (rk.id === r.id ? { ...rk, units: copy } : rk)),
+      });
+    };
+
+    const updateUnit = (patch: Record<string, unknown>, rec = true) =>
+      onCommitLayout(
+        {
+          ...layout,
+          racks: layout.racks.map((rk) =>
+            rk.id === r.id
+              ? { ...rk, units: rk.units.map((un) => (un.id === u.id ? { ...un, ...patch } : un)) }
+              : rk,
+          ),
+        },
+        rec,
+      );
+
+    return (
+      <div className="inspector-popover" onMouseDown={(e) => e.stopPropagation()}>
+        {renderHeader(u.name, true)}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <input
+            type="text"
+            className="input"
+            value={u.name}
+            onChange={(e) => updateUnit({ name: e.target.value }, false)}
+          />
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ flex: 1 }}
+              disabled={uIdx === 0}
+              onClick={() => moveUnit(-1)}
+            >
+              <ArrowUp size={12} /> Move Up
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ flex: 1 }}
+              disabled={uIdx === r.units.length - 1}
+              onClick={() => moveUnit(1)}
+            >
+              <ArrowDown size={12} /> Move Down
+            </button>
+          </div>
+          {editing && (
+            <button type="button" className="btn btn-sm" onClick={() => onStartWireFrom(u.id)}>
+              <Zap size={12} /> Wire Cable from Unit
+            </button>
+          )}
+              {u.type === 'switch' && (
+            <select
+              className="select"
+              value={u.model || 'gen16'}
+              onChange={(e) => {
+                const m = SWITCH_MODELS.find((x) => x.id === e.target.value);
+                updateUnit({ model: m?.id, ports: m?.ports ?? u.ports });
+              }}
+            >
+              {SWITCH_MODELS.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name} ({m.ports}p)
+                </option>
+              ))}
+            </select>
+          )}
+          <select
+            className="select"
+            value={u.linkedIp || ''}
+            onChange={(e) => updateUnit({ linkedIp: e.target.value || undefined })}
+          >
+            <option value="">-- Link discovered IP --</option>
+            {snapshot.devices
+              .filter((d) => !d.isSelf)
+              .map((d) => (
+                <option key={d.ip} value={d.ip}>
+                  {d.displayName} ({d.ip})
+                </option>
+              ))}
+          </select>
+          <input
+            type="text"
+            className="input mono"
+            placeholder="Or enter Device IP manually..."
+            value={u.linkedIp || ''}
+            onChange={(e) => updateUnit({ linkedIp: e.target.value.trim() || undefined }, false)}
+          />
+          {u.type === 'switch' && (
+            <input
+              type="text"
+              className="input mono"
+              placeholder="SNMP community (public / Public)"
+              value={u.community || 'public'}
+              onChange={(e) => updateUnit({ community: e.target.value }, false)}
+            />
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (selection.kind === 'port') {
+    const r = layout.racks.find((x) => x.id === selection.rackId);
+    const u = r?.units.find((x) => x.id === selection.unitId);
+    if (!r || !u) return null;
+    const sw: SwitchState | undefined = u.linkedIp
+      ? snapshot.switches.find((s) => s.ip === u.linkedIp)
+      : undefined;
+    const port =
+      sw?.ports.find((p) => p.n === selection.portNum) || sw?.ports[selection.portNum - 1];
+    const connectedDevs = (port?.macs || [])
+      .map((mac) => ({
+        mac,
+        dev: snapshot.devices.find((d) => d.mac?.toLowerCase() === mac.toLowerCase()),
+      }));
+
+    return (
+      <div className="inspector-popover" onMouseDown={(e) => e.stopPropagation()}>
+        {renderHeader(`${u.name} · Port ${selection.portNum}`)}
+        {!u.linkedIp ? (
+          <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
+            Link this switch to an IP in Edit Mode to view live SNMP port telemetry.
+          </p>
+        ) : !sw || !sw.ok ? (
+          <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
+            {sw?.error || `Waiting for SNMP response from ${u.linkedIp}...`}
+          </p>
+        ) : !port ? (
+          <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
+            Port {selection.portNum} not present in SNMP table.
+          </p>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
+            <div>
+              <strong>Interface:</strong> {port.name}
+            </div>
+            <div>
+              <strong>Status:</strong>{' '}
+              <span className={`badge ${port.up ? 'badge-ok' : 'badge-problem'}`}>
+                {port.up ? `UP ${port.speed ? `· ${port.speed} Mb` : ''}` : 'DOWN'}
+              </span>
+              {port.poe && (
+                <span className="badge badge-info" style={{ marginLeft: 6 }}>
+                  PoE ⚡
+                </span>
+              )}
+            </div>
+            <div>
+              <strong>RX Errors:</strong> {port.inErrors}{' '}
+              {port.errorsRising && <span style={{ color: 'var(--problem)' }}>(Rising!)</span>}
+            </div>
+            {connectedDevs.length > 0 && (
+              <div>
+                <strong>Learned MACs ({connectedDevs.length}):</strong>
+                <ul style={{ margin: '4px 0 0 16px', padding: 0 }}>
+                  {connectedDevs.slice(0, 5).map(({ mac, dev }) => (
+                    <li key={mac} className="mono" style={{ fontSize: 11 }}>
+                      {dev ? `${dev.displayName} (${dev.ip})` : mac}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {editing && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onStartWireFrom(u.id, selection.portNum)}
+              >
+                <Zap size={12} /> Wire Cable from Port {selection.portNum}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (selection.kind === 'cable') {
+    const c = layout.cables.find((x) => x.id === selection.id);
+    if (!c) return null;
+    return (
+      <div className="inspector-popover" onMouseDown={(e) => e.stopPropagation()}>
+        {renderHeader(`Cable (${c.signal})`, true)}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <input
+            type="text"
+            className="input"
+            placeholder="Cable label (e.g. FOH Fiber A)"
+            value={c.label || ''}
+            onChange={(e) =>
+              onCommitLayout(
+                {
+                  ...layout,
+                  cables: layout.cables.map((item) =>
+                    item.id === c.id ? { ...item, label: e.target.value } : item,
+                  ),
+                },
+                false,
+              )
+            }
+          />
+          <select
+            className="select"
+            value={c.signal}
+            onChange={(e) => {
+              const sig = e.target.value as CableSignal;
+              const def = CABLE_SIGNALS.find((s) => s.id === sig);
+              onCommitLayout({
+                ...layout,
+                cables: layout.cables.map((item) =>
+                  item.id === c.id ? { ...item, signal: sig, color: def?.color || item.color } : item,
+                ),
+              });
+            }}
+          >
+            {CABLE_SIGNALS.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+    );
+  }
+
+  if (selection.kind === 'label') {
+    const lbl = layout.labels.find((x) => x.id === selection.id);
+    if (!lbl) return null;
+    const updateLbl = (patch: Partial<MapLabel>, rec = true) =>
+      onCommitLayout(
+        {
+          ...layout,
+          labels: layout.labels.map((l) => (l.id === lbl.id ? { ...l, ...patch } : l)),
+        },
+        rec,
+      );
+
+    return (
+      <div className="inspector-popover" onMouseDown={(e) => e.stopPropagation()}>
+        {renderHeader('Text Label', true)}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <input
+            type="text"
+            className="input"
+            value={lbl.text}
+            onChange={(e) => updateLbl({ text: e.target.value }, false)}
+          />
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="filter-pills">
+              {(['s', 'm', 'l', 'xl'] as const).map((sz) => (
+                <button
+                  key={sz}
+                  type="button"
+                  className={`pill-btn ${lbl.size === sz ? 'active' : ''}`}
+                  onClick={() => updateLbl({ size: sz })}
+                >
+                  {sz.toUpperCase()}
+                </button>
+              ))}
+            </div>
+            <input
+              type="color"
+              value={lbl.color}
+              onChange={(e) => updateLbl({ color: e.target.value }, false)}
+              style={{ width: 24, height: 24, border: 'none', background: 'none', padding: 0, cursor: 'pointer' }}
+            />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return null;
+};

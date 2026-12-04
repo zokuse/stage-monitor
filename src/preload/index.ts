@@ -1,0 +1,75 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  CheckOptions,
+  CheckProgress,
+  MonitorSnapshot,
+  ReportFormat,
+  ShowLayout,
+  StageMonitorApi,
+  SwitchTarget,
+  TimecodeSnapshot,
+} from '../shared/types';
+
+const api: StageMonitorApi = {
+  getAppInfo: () => ipcRenderer.invoke('app:info'),
+  listInterfaces: () => ipcRenderer.invoke('net:interfaces'),
+  startMonitor: (ifaceName: string, options?: CheckOptions) =>
+    ipcRenderer.invoke('monitor:start', ifaceName, options),
+  stopMonitor: () => ipcRenderer.invoke('monitor:stop'),
+  runCheck: (options?: CheckOptions) => ipcRenderer.invoke('monitor:check', options),
+  cancelCheck: () => ipcRenderer.invoke('monitor:cancel'),
+  getSnapshot: () => ipcRenderer.invoke('monitor:snapshot'),
+  setDeviceWatched: (ip: string, watched: boolean) =>
+    ipcRenderer.invoke('device:watch', ip, watched),
+  setDeviceLabel: (ip: string, label: string) =>
+    ipcRenderer.invoke('device:label', ip, label),
+  setRackIps: (ips: string[]) => ipcRenderer.invoke('device:rackIps', ips),
+  setShowMode: (enabled: boolean) => ipcRenderer.invoke('app:showMode', enabled),
+  setTimecodeState: (tc: TimecodeSnapshot) => ipcRenderer.invoke('timecode:update', tc),
+  setSwitches: (list: SwitchTarget[]) => ipcRenderer.invoke('snmp:set', list),
+  sweepSnmp: () => ipcRenderer.invoke('snmp:sweep'),
+  requestMicAccess: () => ipcRenderer.invoke('mic:access'),
+  pickImage: () => ipcRenderer.invoke('image:pick'),
+  exportLog: (text: string) => ipcRenderer.invoke('log:export', text),
+  exportReport: (format: ReportFormat) => ipcRenderer.invoke('report:export', format),
+  shows: {
+    list: () => ipcRenderer.invoke('shows:list'),
+    create: (name: string, layout?: ShowLayout | null) =>
+      ipcRenderer.invoke('shows:create', name, layout),
+    open: (id: string) => ipcRenderer.invoke('shows:open', id),
+    rename: (id: string, name: string) => ipcRenderer.invoke('shows:rename', id, name),
+    remove: (id: string) => ipcRenderer.invoke('shows:delete', id),
+    setNetwork: (network: string) => ipcRenderer.invoke('shows:network', network),
+    loadLayout: () => ipcRenderer.invoke('layout:load'),
+    saveLayout: (layout: ShowLayout) => ipcRenderer.invoke('layout:save', layout),
+    exportShow: () => ipcRenderer.invoke('shows:export'),
+    importShow: () => ipcRenderer.invoke('shows:import'),
+    saveTemplate: (name: string, layout: ShowLayout) =>
+      ipcRenderer.invoke('templates:save', name, layout),
+    getTemplate: (id: string) => ipcRenderer.invoke('templates:get', id),
+    deleteTemplate: (id: string) => ipcRenderer.invoke('templates:delete', id),
+  },
+  onSnapshot: (cb: (snapshot: MonitorSnapshot) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, snapshot: MonitorSnapshot) => cb(snapshot);
+    ipcRenderer.on('monitor:snapshot', handler);
+    return () => {
+      ipcRenderer.removeListener('monitor:snapshot', handler);
+    };
+  },
+  onProgress: (cb: (progress: CheckProgress) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, progress: CheckProgress) => cb(progress);
+    ipcRenderer.on('monitor:progress', handler);
+    return () => {
+      ipcRenderer.removeListener('monitor:progress', handler);
+    };
+  },
+  onFullscreen: (cb: (isFullscreen: boolean) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, isFullscreen: boolean) => cb(isFullscreen);
+    ipcRenderer.on('app:fullscreen', handler);
+    return () => {
+      ipcRenderer.removeListener('app:fullscreen', handler);
+    };
+  },
+};
+
+contextBridge.exposeInMainWorld('stageMonitor', api);

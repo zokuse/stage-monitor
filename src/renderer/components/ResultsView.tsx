@@ -1,0 +1,377 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  FileText,
+  Map as MapIcon,
+  RefreshCw,
+  ShieldAlert,
+} from 'lucide-react';
+import type {
+  DiagnosticCategoryId,
+  DiagnosticSeverity,
+  MonitorSnapshot,
+  ReportFormat,
+} from '../../shared/types';
+import { DeviceTable } from './DeviceTable';
+
+interface ResultsViewProps {
+  snapshot: MonitorSnapshot;
+  onRunAgain: () => void;
+  onOpenSignalMap: () => void;
+  onToggleWatch: (ip: string, watched: boolean) => void;
+  onUpdateLabel: (ip: string, label: string) => void;
+  onExportReport: (format: ReportFormat) => void;
+}
+
+function bannerMeta(sev: DiagnosticSeverity): { title: string; subtitle: string } {
+  switch (sev) {
+    case 'problem':
+      return {
+        title: 'Action Required — Network or Protocol Issues Detected',
+        subtitle: 'Resolve critical problems below before show start.',
+      };
+    case 'warn':
+      return {
+        title: 'Warnings Found — Review Before Show',
+        subtitle: 'The network is up, but one or more configuration warnings were detected.',
+      };
+    default:
+      return {
+        title: 'Network Ready for Show',
+        subtitle: 'Adapter, subnet, conflict checks, and active show protocols look healthy.',
+      };
+  }
+}
+
+interface SenderRow {
+  source: string;
+  protocol: string;
+  detail: string;
+  rate: string;
+  state: 'ok' | 'warn' | 'problem';
+}
+
+export const ResultsView: React.FC<ResultsViewProps> = ({
+  snapshot,
+  onRunAgain,
+  onOpenSignalMap,
+  onToggleWatch,
+  onUpdateLabel,
+  onExportReport,
+}) => {
+  const [selectedCategory, setSelectedCategory] = useState<DiagnosticCategoryId | 'all'>('all');
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+
+  const filteredFindings = useMemo(() => {
+    if (selectedCategory === 'all') return snapshot.findings;
+    return snapshot.findings.filter((f) => f.category === selectedCategory);
+  }, [snapshot.findings, selectedCategory]);
+
+  const senderRows = useMemo<SenderRow[]>(() => {
+    const rows: SenderRow[] = [];
+    const devName = (ip: string) => snapshot.devices.find((d) => d.ip === ip)?.displayName || ip;
+
+    for (const f of snapshot.artnetFlows) {
+      rows.push({
+        source: `${devName(f.src)} (${f.src})`,
+        protocol: 'Art-Net DMX',
+        detail: `Universe ${f.universe}${f.seqJumps ? ` (${f.seqJumps} seq jumps)` : ''}`,
+        rate: f.active ? `${f.rate} Hz` : 'Stopped',
+        state: f.active ? 'ok' : 'warn',
+      });
+    }
+    for (const f of snapshot.sacnFlows) {
+      rows.push({
+        source: `${f.name || devName(f.src)} (${f.src})`,
+        protocol: 'sACN (E1.31)',
+        detail: `Universe ${f.universe} · Priority ${f.priority}`,
+        rate: f.active ? `${f.rate} Hz` : 'Stopped',
+        state: f.active ? 'ok' : 'warn',
+      });
+    }
+    for (const c of snapshot.ptpClocks) {
+      rows.push({
+        source: `${devName(c.src)} (${c.src})`,
+        protocol: c.version === 1 ? 'Dante PTPv1' : 'AES67 PTPv2',
+        detail: `Domain ${c.domain}${c.grandmaster ? ` · GM ${c.grandmaster}` : ''}`,
+        rate: c.stopped ? 'Stopped' : 'Clock Leader',
+        state: c.stopped ? 'warn' : 'ok',
+      });
+    }
+    for (const s of snapshot.sapStreams) {
+      rows.push({
+        source: s.origin,
+        protocol: 'SAP / AES67',
+        detail: `${s.name}${s.format ? ` · ${s.format}` : ''}`,
+        rate: s.group ? `${s.group}:${s.port ?? ''}` : 'Announced',
+        state: 'ok',
+      });
+    }
+    for (const f of snapshot.oscFlows) {
+      rows.push({
+        source: `${devName(f.src)} (${f.src})`,
+        protocol: `OSC (UDP ${f.port})`,
+        detail: f.addresses.slice(0, 2).join(', ') || '/',
+        rate: f.active ? `${f.rate} msg/s` : 'Quiet',
+        state: f.active ? 'ok' : 'warn',
+      });
+    }
+    for (const c of snapshot.citpPeers) {
+      rows.push({
+        source: `${c.name || devName(c.src)} (${c.src})`,
+        protocol: 'CITP',
+        detail: c.kind || 'Peer',
+        rate: c.state || 'Online',
+        state: 'ok',
+      });
+    }
+    for (const p of snapshot.psnFlows) {
+      rows.push({
+        source: `${p.name || devName(p.src)} (${p.src})`,
+        protocol: 'PosiStageNet',
+        detail: `${p.trackers} tracker(s)`,
+        rate: p.age < 3000 ? 'Active' : 'Quiet',
+        state: 'ok',
+      });
+    }
+    for (const a of snapshot.artTimecode) {
+      rows.push({
+        source: `${devName(a.src)} (${a.src})`,
+        protocol: 'Art-Net Timecode',
+        detail: a.tc,
+        rate: `${a.fps} fps`,
+        state: a.age < 3000 ? 'ok' : 'warn',
+      });
+    }
+    for (const m of snapshot.timecode.mtc.filter((x) => x.seen)) {
+      rows.push({
+        source: m.name,
+        protocol: 'MTC (MIDI)',
+        detail: m.tc || '—',
+        rate: m.running ? m.fpsLabel || 'Running' : 'Stopped',
+        state: m.running ? (m.jumpsRecent ? 'warn' : 'ok') : 'warn',
+      });
+    }
+    if (snapshot.timecode.ltc) {
+      const l = snapshot.timecode.ltc;
+      rows.push({
+        source: l.deviceLabel,
+        protocol: 'LTC (Audio)',
+        detail: l.tc || (l.level > 0.01 ? 'Signal unreadable' : 'No signal'),
+        rate: l.running ? l.fpsLabel || 'Running' : 'Idle',
+        state: l.running ? (l.jumpsRecent ? 'warn' : 'ok') : 'warn',
+      });
+    }
+
+    return rows;
+  }, [snapshot]);
+
+  const banner = bannerMeta(snapshot.overallSeverity);
+
+  const toggleExpand = (id: string) => {
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const activeUniverses =
+    new Set(snapshot.artnetFlows.filter((f) => f.active).map((f) => `a:${f.universe}`)).size +
+    new Set(snapshot.sacnFlows.filter((f) => f.active).map((f) => `s:${f.universe}`)).size;
+  const freePorts = snapshot.portChecks.filter((p) => p.status === 'free').length;
+
+  return (
+    <div className="main-content">
+      <section className={`readiness-banner ${snapshot.overallSeverity}`}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14 }}>
+          {snapshot.overallSeverity === 'problem' ? (
+            <ShieldAlert size={30} color="var(--problem)" />
+          ) : snapshot.overallSeverity === 'warn' ? (
+            <AlertTriangle size={30} color="var(--warn)" />
+          ) : (
+            <CheckCircle2 size={30} color="var(--ok)" />
+          )}
+          <div>
+            <h1 style={{ fontSize: 22, margin: 0 }}>{banner.title}</h1>
+            <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+              {banner.subtitle}
+              {snapshot.scan && (
+                <span className="mono" style={{ marginLeft: 10, fontSize: 12 }}>
+                  [{snapshot.scan.scannedRanges.join(', ')}]
+                </span>
+              )}
+            </div>
+            <div className="kpi-strip">
+              <span className="kpi-chip">
+                Devices <strong>{snapshot.devices.length}</strong>
+              </span>
+              <span className="kpi-chip">
+                Findings <strong>{snapshot.findings.length}</strong>
+              </span>
+              <span className="kpi-chip">
+                Active Universes <strong>{activeUniverses}</strong>
+              </span>
+              <span className="kpi-chip">
+                Show Ports <strong>{freePorts}/{snapshot.portChecks.length}</strong>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="banner-actions">
+          <button type="button" className="btn btn-primary" onClick={onOpenSignalMap}>
+            <MapIcon size={15} />
+            Open Signal Map
+          </button>
+          <button type="button" className="btn" onClick={onRunAgain}>
+            <RefreshCw size={14} />
+            Run Again
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={() => onExportReport('pdf')}>
+            <FileText size={14} />
+            PDF
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={() => onExportReport('json')}>
+            <Download size={14} />
+            JSON
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={() => onExportReport('txt')}>
+            <Download size={14} />
+            TXT
+          </button>
+        </div>
+      </section>
+
+      <section className="category-grid">
+        {snapshot.categories.map((cat) => {
+          const isActive = selectedCategory === cat.id;
+          return (
+            <button
+              key={cat.id}
+              type="button"
+              className={`cat-card ${isActive ? 'active' : ''}`}
+              onClick={() => setSelectedCategory((prev) => (prev === cat.id ? 'all' : cat.id))}
+            >
+              <div className="cat-top">
+                <span className="cat-title">{cat.title}</span>
+                <span className={`badge badge-${cat.severity}`}>{cat.severity.toUpperCase()}</span>
+              </div>
+              <div className="cat-sub">{cat.subtitle}</div>
+              <div className="cat-headline">{cat.headline}</div>
+            </button>
+          );
+        })}
+      </section>
+
+      <div className="section-head" style={{ marginTop: 6 }}>
+        <h2>
+          Diagnostic Findings ({filteredFindings.length})
+          {selectedCategory !== 'all' && (
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              style={{ marginLeft: 10 }}
+              onClick={() => setSelectedCategory('all')}
+            >
+              Show All Categories
+            </button>
+          )}
+        </h2>
+      </div>
+
+      {filteredFindings.length === 0 ? (
+        <div className="panel-card" style={{ marginBottom: 24, color: 'var(--text-muted)' }}>
+          No findings in this category — everything looks clean.
+        </div>
+      ) : (
+        <div className="findings-list">
+          {filteredFindings.map((f) => {
+            const expanded = expandedIds[f.id] ?? f.severity === 'problem';
+            return (
+              <div key={f.id} className={`finding-card sev-${f.severity}`}>
+                <div
+                  className="finding-header"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => toggleExpand(f.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      toggleExpand(f.id);
+                    }
+                  }}
+                >
+                  <div className="finding-title-row">
+                    <span className={`badge badge-${f.severity}`}>{f.severity.toUpperCase()}</span>
+                    <strong>{f.title}</strong>
+                  </div>
+                  {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                </div>
+                <div style={{ marginTop: 6, color: 'var(--text-muted)', fontSize: 13 }}>
+                  {f.summary}
+                </div>
+                {expanded && (
+                  <div className="finding-body">
+                    <div>
+                      <strong style={{ color: 'var(--text)' }}>Why this matters: </strong>
+                      {f.why}
+                    </div>
+                    <div style={{ marginTop: 8 }}>
+                      <strong style={{ color: 'var(--text)' }}>Recommended actions:</strong>
+                      <ol>
+                        {f.remediation.map((step, idx) => (
+                          <li key={idx}>{step}</li>
+                        ))}
+                      </ol>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="panel-card" style={{ marginBottom: 24 }}>
+        <h2>Who Is Sending What ({senderRows.length})</h2>
+        {senderRows.length === 0 ? (
+          <p style={{ margin: 0, color: 'var(--text-muted)' }}>
+            No live Art-Net, sACN, Dante/PTP, OSC, CITP, PSN, or Timecode streams heard yet.
+          </p>
+        ) : (
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Source</th>
+                  <th>Protocol</th>
+                  <th>Detail</th>
+                  <th>Rate / State</th>
+                </tr>
+              </thead>
+              <tbody>
+                {senderRows.map((row, i) => (
+                  <tr key={`${row.protocol}-${row.source}-${i}`}>
+                    <td>{row.source}</td>
+                    <td>{row.protocol}</td>
+                    <td className="mono">{row.detail}</td>
+                    <td>
+                      <span className={`badge badge-${row.state}`}>{row.rate}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <DeviceTable
+        devices={snapshot.devices}
+        onToggleWatch={onToggleWatch}
+        onUpdateLabel={onUpdateLabel}
+      />
+    </div>
+  );
+};
