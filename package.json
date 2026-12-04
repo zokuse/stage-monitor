@@ -3,6 +3,10 @@
   "version": "1.0.0",
   "description": "Pre-show network diagnostics and live reachability monitor for live production crews",
   "author": "StageMonitor",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zokuse/stage-monitor.git"
+  },
   "main": "dist-electron/main/index.js",
   "private": true,
   "scripts": {
@@ -16,9 +20,11 @@
     "start": "npm run build && electron .",
     "pack": "npm run build && electron-builder --dir",
     "dist:win": "npm run build && electron-builder --win --publish never",
+    "release:win": "npm run build && electron-builder --win --publish always",
     "test": "vitest run"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "multicast-dns": "^7.2.5",
     "net-snmp": "^3.29.3",
     "oui-data": "^2.1.64"
@@ -44,7 +50,14 @@
     "appId": "com.stagemonitor.app",
     "productName": "StageMonitor",
     "asar": true,
-    "publish": null,
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "zokuse",
+        "repo": "stage-monitor",
+        "releaseType": "release"
+      }
+    ],
     "directories": {
       "output": "release",
       "buildResources": "build"

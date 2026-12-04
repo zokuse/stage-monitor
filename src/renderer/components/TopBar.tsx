@@ -1,16 +1,19 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowDownToLine,
   FolderOpen,
   Map as MapIcon,
   Maximize2,
   Minimize2,
   Radio,
+  RefreshCw,
+  RotateCcw,
   Server,
   Settings2,
   ShieldCheck,
 } from 'lucide-react';
-import type { DiagnosticSeverity, MonitorSnapshot } from '../../shared/types';
+import type { DiagnosticSeverity, MonitorSnapshot, UpdateState } from '../../shared/types';
 
 export type ViewTab = 'setup' | 'scanning' | 'results' | 'map' | 'devices' | 'shows';
 
@@ -22,6 +25,10 @@ interface TopBarProps {
   hasResults: boolean;
   isScanning: boolean;
   onToggleShowMode: () => void;
+  updateState: UpdateState | null;
+  onCheckUpdates: () => void;
+  onDownloadUpdate: () => void;
+  onInstallUpdate: () => void;
 }
 
 function severityLabel(sev: DiagnosticSeverity): string {
@@ -45,9 +52,33 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
   hasResults,
   isScanning,
   onToggleShowMode,
+  updateState,
+  onCheckUpdates,
+  onDownloadUpdate,
+  onInstallUpdate,
 }) => {
   const showMode = Boolean(snapshot?.showMode);
   const overall = snapshot?.overallSeverity ?? 'ok';
+  const [updateOpen, setUpdateOpen] = useState(false);
+  const updateWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!updateOpen) return undefined;
+    const onDocDown = (e: MouseEvent) => {
+      if (updateWrapRef.current && !updateWrapRef.current.contains(e.target as Node)) {
+        setUpdateOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [updateOpen]);
+
+  const upStatus = updateState?.status ?? 'idle';
+  const upPct = Math.max(0, Math.min(100, Math.round(updateState?.progressPercent ?? 0)));
+  const speedText =
+    updateState?.bytesPerSecond && updateState.bytesPerSecond > 0
+      ? `${(updateState.bytesPerSecond / (1024 * 1024)).toFixed(1)} MB/s`
+      : null;
 
   return (
     <header className={`topbar ${showMode ? 'is-fullscreen' : ''}`}>
@@ -133,6 +164,152 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
             )}
           </div>
         )}
+
+        <div className="update-wrap" ref={updateWrapRef}>
+          {upStatus === 'downloaded' ? (
+            <button
+              type="button"
+              className="btn btn-sm update-btn is-downloaded"
+              onClick={() => setUpdateOpen((v) => !v)}
+              title="Update downloaded — ready to restart and install"
+            >
+              <RotateCcw size={13} />
+              Restart to v{updateState?.availableVersion || 'new'}
+            </button>
+          ) : upStatus === 'downloading' ? (
+            <button
+              type="button"
+              className="btn btn-sm update-btn is-downloading"
+              onClick={() => setUpdateOpen((v) => !v)}
+              title="Downloading StageMonitor update"
+            >
+              <ArrowDownToLine size={13} />
+              Updating {upPct}%
+            </button>
+          ) : upStatus === 'available' ? (
+            <button
+              type="button"
+              className="btn btn-sm update-btn is-available"
+              onClick={() => setUpdateOpen((v) => !v)}
+              title="New StageMonitor release available"
+            >
+              <ArrowDownToLine size={13} />
+              Update v{updateState?.availableVersion}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost update-btn"
+              onClick={() => setUpdateOpen((v) => !v)}
+              title={`StageMonitor v${updateState?.currentVersion || '1.0.0'} — Check for updates`}
+            >
+              <RefreshCw size={13} className={upStatus === 'checking' ? 'spin' : undefined} />
+              {upStatus === 'checking' ? 'Checking…' : `v${updateState?.currentVersion || '1.0.0'}`}
+            </button>
+          )}
+
+          {updateOpen && (
+            <div className="update-popover">
+              <div className="update-popover-head">
+                <strong>StageMonitor v{updateState?.currentVersion || '1.0.0'}</strong>
+                <span className={`badge ${
+                  upStatus === 'downloaded'
+                    ? 'badge-ok'
+                    : upStatus === 'available' || upStatus === 'downloading'
+                      ? 'badge-info'
+                      : upStatus === 'error'
+                        ? 'badge-problem'
+                        : 'badge-neutral'
+                }`}>
+                  {upStatus === 'available'
+                    ? `v${updateState?.availableVersion} available`
+                    : upStatus === 'downloaded'
+                      ? 'Ready to install'
+                      : upStatus === 'downloading'
+                        ? `${upPct}%`
+                        : upStatus === 'checking'
+                          ? 'Checking'
+                          : upStatus === 'error'
+                            ? 'Error'
+                            : 'Up to date'}
+                </span>
+              </div>
+
+              <div className="update-popover-body">
+                {upStatus === 'available' && (
+                  <>
+                    <div className="update-msg">
+                      Version <strong>{updateState?.availableVersion}</strong> is ready to download from GitHub Releases.
+                    </div>
+                    {updateState?.releaseNotes && (
+                      <pre className="update-notes">{updateState.releaseNotes}</pre>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={onDownloadUpdate}
+                    >
+                      <ArrowDownToLine size={13} /> Download Update
+                    </button>
+                  </>
+                )}
+
+                {upStatus === 'downloading' && (
+                  <>
+                    <div className="update-msg">
+                      Downloading v{updateState?.availableVersion}… {upPct}%
+                      {speedText ? ` (${speedText})` : ''}
+                    </div>
+                    <div className="update-progress-track">
+                      <div className="update-progress-fill" style={{ width: `${upPct}%` }} />
+                    </div>
+                  </>
+                )}
+
+                {upStatus === 'downloaded' && (
+                  <>
+                    <div className="update-msg">
+                      Version <strong>{updateState?.availableVersion}</strong> has been downloaded and will also install on quit.
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm update-install-btn"
+                      onClick={onInstallUpdate}
+                    >
+                      <RotateCcw size={13} /> Restart &amp; Install
+                    </button>
+                  </>
+                )}
+
+                {(upStatus === 'idle' ||
+                  upStatus === 'checking' ||
+                  upStatus === 'not-available' ||
+                  upStatus === 'error') && (
+                  <>
+                    <div className="update-msg" style={upStatus === 'error' ? { color: '#fca5a5' } : undefined}>
+                      {upStatus === 'checking'
+                        ? 'Checking GitHub Releases for updates…'
+                        : upStatus === 'error'
+                          ? updateState?.error || 'Could not check for updates.'
+                          : upStatus === 'not-available'
+                            ? updateState?.error || 'You are on the latest version.'
+                            : 'Check GitHub Releases for newer versions.'}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={upStatus === 'checking'}
+                      onClick={onCheckUpdates}
+                    >
+                      <RefreshCw size={13} className={upStatus === 'checking' ? 'spin' : undefined} />
+                      Check for Updates
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
 
         <button
           type="button"

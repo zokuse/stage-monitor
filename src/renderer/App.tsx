@@ -10,6 +10,7 @@ import type {
   ShowListResponse,
   SwitchTarget,
   TimecodeSnapshot,
+  UpdateState,
 } from '../shared/types';
 import { TopBar, type ViewTab } from './components/TopBar';
 import { SetupView } from './components/SetupView';
@@ -116,6 +117,7 @@ export const App: React.FC = () => {
   const [audioInputs, setAudioInputs] = useState<AudioInputOption[]>([]);
   const [ltcDeviceId, setLtcDeviceId] = useState('');
   const [ltcChannel, setLtcChannel] = useState(0);
+  const [updateState, setUpdateState] = useState<UpdateState | null>(null);
 
   const syncSwitchTargets = useCallback((nextLayout: ShowLayout) => {
     if (!window.stageMonitor) return;
@@ -200,6 +202,10 @@ export const App: React.FC = () => {
       .listAudioInputs()
       .then(setAudioInputs)
       .catch(() => {});
+    void window.stageMonitor.updater
+      ?.getState()
+      .then(setUpdateState)
+      .catch(() => {});
 
     const unsubSnap = window.stageMonitor.onSnapshot((snap) => {
       setSnapshot(snap);
@@ -210,6 +216,10 @@ export const App: React.FC = () => {
         ...prev,
         [prog.step]: prog,
       }));
+    });
+
+    const unsubUpdater = window.stageMonitor.updater?.onState((st) => {
+      setUpdateState(st);
     });
 
     const tcTimer = window.setInterval(() => {
@@ -238,6 +248,7 @@ export const App: React.FC = () => {
     return () => {
       unsubSnap();
       unsubProg();
+      unsubUpdater?.();
       window.clearInterval(tcTimer);
       window.removeEventListener('beforeunload', flushPendingLayout);
       flushPendingLayout();
@@ -362,6 +373,18 @@ export const App: React.FC = () => {
     [showToast],
   );
 
+  const handleCheckUpdates = useCallback(() => {
+    void window.stageMonitor?.updater?.check().then(setUpdateState).catch(() => {});
+  }, []);
+
+  const handleDownloadUpdate = useCallback(() => {
+    void window.stageMonitor?.updater?.download().catch(() => {});
+  }, []);
+
+  const handleInstallUpdate = useCallback(() => {
+    void window.stageMonitor?.updater?.install().catch(() => {});
+  }, []);
+
   const activeShowName =
     showsData.shows.find((s) => s.id === showsData.currentId)?.name || 'Default Show';
   const hasResults = Boolean(snapshot?.scan?.completedAt);
@@ -378,6 +401,10 @@ export const App: React.FC = () => {
           hasResults={hasResults}
           isScanning={view === 'scanning'}
           onToggleShowMode={() => void handleToggleShowMode()}
+          updateState={updateState}
+          onCheckUpdates={handleCheckUpdates}
+          onDownloadUpdate={handleDownloadUpdate}
+          onInstallUpdate={handleInstallUpdate}
         />
       )}
 

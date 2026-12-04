@@ -8,6 +8,7 @@ import type {
   StageMonitorApi,
   SwitchTarget,
   TimecodeSnapshot,
+  UpdateState,
 } from '../shared/types';
 
 const api: StageMonitorApi = {
@@ -69,6 +70,19 @@ const api: StageMonitorApi = {
     return () => {
       ipcRenderer.removeListener('app:fullscreen', handler);
     };
+  },
+  updater: {
+    getState: () => ipcRenderer.invoke('updater:state'),
+    check: () => ipcRenderer.invoke('updater:check'),
+    download: () => ipcRenderer.invoke('updater:download'),
+    install: () => ipcRenderer.invoke('updater:install'),
+    onState: (cb: (state: UpdateState) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, state: UpdateState) => cb(state);
+      ipcRenderer.on('updater:changed', handler);
+      return () => {
+        ipcRenderer.removeListener('updater:changed', handler);
+      };
+    },
   },
 };
 

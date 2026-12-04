@@ -593,6 +593,29 @@ export interface PickedImageResult {
   error?: string;
 }
 
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error';
+
+export interface UpdateState {
+  status: UpdateStatus;
+  currentVersion: string;
+  availableVersion?: string;
+  releaseNotes?: string;
+  progressPercent?: number;
+  bytesPerSecond?: number;
+  transferred?: number;
+  total?: number;
+  error?: string;
+  checkedAt?: number;
+  isPackaged: boolean;
+}
+
 export interface StageMonitorApi {
   getAppInfo: () => Promise<AppInfo>;
   listInterfaces: () => Promise<NetworkInterfaceInfo[]>;
@@ -633,4 +656,11 @@ export interface StageMonitorApi {
   onSnapshot: (cb: (snapshot: MonitorSnapshot) => void) => () => void;
   onProgress: (cb: (progress: CheckProgress) => void) => () => void;
   onFullscreen: (cb: (isFullscreen: boolean) => void) => () => void;
+  updater: {
+    getState: () => Promise<UpdateState>;
+    check: () => Promise<UpdateState>;
+    download: () => Promise<boolean>;
+    install: () => Promise<boolean>;
+    onState: (cb: (state: UpdateState) => void) => () => void;
+  };
 }

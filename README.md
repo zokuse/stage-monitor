@@ -50,3 +50,17 @@ npm run dist:win
 - `src/shared/` — Shared TypeScript interfaces across main, preload, and renderer
 - `tests/` — Vitest unit test suites
 - `build/` — App icons for Electron window & `electron-builder`
+
+## Auto-Update & Releasing
+
+Installed Windows builds check `https://github.com/zokuse/stage-monitor/releases` via `electron-updater` on launch (unless Show Mode is active) or when clicked from the top-right version badge. Updates never auto-download during a show (`autoDownload = false`); users click **Download Update** and **Restart & Install** when ready.
+
+To publish a new release via GitHub Actions (`.github/workflows/release.yml`):
+
+```powershell
+# Bump version (creates a git commit + vX.Y.Z tag)
+npm version patch   # or minor / major
+
+# Push commit and tag — GitHub Actions builds & uploads latest.yml + installer .exe
+git push origin main --follow-tags
+```

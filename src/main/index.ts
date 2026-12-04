@@ -22,6 +22,7 @@ import { NetworkMonitor } from './engine/monitor';
 import { listInterfaces, warmOuiCache } from './engine/netinfo';
 import { buildPdfHtmlReport, buildTextReport } from './report';
 import { ShowStore } from './shows';
+import { AppUpdaterManager } from './updater';
 
 app.setName('StageMonitor');
 app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
@@ -109,6 +110,22 @@ function bootstrapMain(): void {
       logRuntimeError('showMode', err);
     }
   };
+
+  const updater = new AppUpdaterManager({
+    currentVersion: app.getVersion(),
+    isPackaged: app.isPackaged,
+    onState: (state) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('updater:changed', state);
+      }
+    },
+    onErrorLog: (err) => logRuntimeError('updater', err),
+    onBeforeInstall: async () => {
+      applyShowMode(false);
+      await monitor.stop();
+    },
+    isShowMode: () => monitor.isShowMode(),
+  });
 
   const createWindow = (): void => {
     const isWin = process.platform === 'win32';
@@ -290,6 +307,7 @@ function bootstrapMain(): void {
     }
     createWindow();
     setTimeout(() => warmOuiCache(), 800);
+    updater.scheduleStartupCheck(6000);
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
@@ -300,6 +318,7 @@ function bootstrapMain(): void {
 
   app.on('before-quit', () => {
     quitting = true;
+    updater.dispose();
     applyShowMode(false);
     void monitor.stop();
   });
@@ -523,6 +542,12 @@ function bootstrapMain(): void {
       };
     }
   });
+
+  // Auto-Updater IPC
+  ipcMain.handle('updater:state', () => updater.getState());
+  ipcMain.handle('updater:check', () => updater.check(true));
+  ipcMain.handle('updater:download', () => updater.download());
+  ipcMain.handle('updater:install', () => updater.install());
 }
 
 const gotLock = app.requestSingleInstanceLock();
