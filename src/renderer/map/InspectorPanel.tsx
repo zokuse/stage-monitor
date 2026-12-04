@@ -7,8 +7,8 @@ import type {
   RackLayout,
   ShowLayout,
   SwitchState,
-} from '../../../shared/types';
-import { CABLE_SIGNALS, SWATCH_COLORS, SWITCH_MODELS, type MapCardModel } from '../signalMapHelpers';
+} from '../../shared/types';
+import { CABLE_SIGNALS, SWATCH_COLORS, SWITCH_MODELS, type MapCardModel } from './signalMapHelpers';
 
 export type MapSelection =
   | { kind: 'card'; id: string }

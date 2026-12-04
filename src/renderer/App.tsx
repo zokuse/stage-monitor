@@ -13,12 +13,12 @@ import type {
   UpdateState,
 } from '../shared/types';
 import { TopBar, type ViewTab } from './components/TopBar';
-import { SetupView } from './components/SetupView';
-import { ScanningView } from './components/ScanningView';
-import { ResultsView } from './components/ResultsView';
-import { SignalMapView } from './components/SignalMapView';
-import { LiveView } from './components/LiveView';
-import { ShowsView } from './components/ShowsView';
+import { SetupView } from './views/SetupView';
+import { ScanningView } from './views/ScanningView';
+import { ResultsView } from './views/ResultsView';
+import { SignalMapView } from './map/SignalMapView';
+import { LiveView } from './views/LiveView';
+import { ShowsView } from './views/ShowsView';
 import { timecodeManager, type AudioInputOption } from './timecode/timecodeManager';
 
 function initialSteps(): Record<CheckStepId, CheckProgress> {

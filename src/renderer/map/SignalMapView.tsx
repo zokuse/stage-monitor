@@ -52,13 +52,13 @@ import {
   SWATCH_COLORS,
   SWITCH_MODELS,
 } from './signalMapHelpers';
-import { DeviceDrawer } from './map/DeviceDrawer';
-import { DeviceIcon } from './map/DeviceIcons';
-import { HardwareLibrary } from './map/HardwareLibrary';
-import { InspectorPanel, type MapSelection } from './map/InspectorPanel';
-import { RackFaceplate } from './map/RackFaceplate';
-import { ShortcutsModal } from './map/ShortcutsModal';
-import { SignalColorsModal } from './map/SignalColorsModal';
+import { DeviceDrawer } from './DeviceDrawer';
+import { DeviceIcon } from './DeviceIcons';
+import { HardwareLibrary } from './HardwareLibrary';
+import { InspectorPanel, type MapSelection } from './InspectorPanel';
+import { RackFaceplate } from './RackFaceplate';
+import { ShortcutsModal } from './ShortcutsModal';
+import { SignalColorsModal } from './SignalColorsModal';
 
 interface SignalMapViewProps {
   snapshot: MonitorSnapshot;
@@ -246,9 +246,11 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     });
   }, [layout, onChangeLayout]);
 
+  const didInitialFitRef = useRef(false);
+
   const fitView = useCallback(() => {
     const vp = viewportRef.current;
-    if (!vp) return;
+    if (!vp || vp.clientWidth <= 0 || vp.clientHeight <= 0) return;
     const boxes: Array<{ x: number; y: number; w: number; h: number }> = [];
     for (const c of cards) {
       const p = layout.cards[c.id];
@@ -259,6 +261,9 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     }
     for (const z of layout.zones) boxes.push({ x: z.x, y: z.y, w: z.w, h: z.h });
     for (const r of layout.racks) boxes.push(rackRect(r));
+    for (const l of layout.labels) {
+      boxes.push({ x: l.x, y: l.y, w: Math.max(80, l.text.length * 10), h: 32 });
+    }
     if (boxes.length === 0) {
       setZoom(1);
       setPan({ x: 24, y: 24 });
@@ -271,16 +276,47 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     const maxY = Math.max(...boxes.map((b) => b.y + b.h));
     const spanW = Math.max(220, maxX - minX + 90);
     const spanH = Math.max(220, maxY - minY + 90);
-    const nextZoom = Math.max(
+    const rawZoom = Math.max(
       0.32,
       Math.min(1.25, Math.min(vp.clientWidth / spanW, vp.clientHeight / spanH)),
     );
-    setZoom(Math.round(nextZoom * 100) / 100);
+    const nextZoom = Math.round(rawZoom * 100) / 100;
+    setZoom(nextZoom);
     setPan({
       x: Math.round((vp.clientWidth - (maxX - minX) * nextZoom) / 2 - minX * nextZoom),
       y: Math.round((vp.clientHeight - (maxY - minY) * nextZoom) / 2 - minY * nextZoom),
     });
   }, [cards, layout]);
+
+  useEffect(() => {
+    if (didInitialFitRef.current) return undefined;
+    const hasContent =
+      cards.length > 0 ||
+      layout.zones.length > 0 ||
+      layout.racks.length > 0 ||
+      layout.labels.length > 0;
+    const allCardsPlaced = cards.every((c) => Boolean(layout.cards[c.id]));
+    if (!hasContent || !allCardsPlaced) return undefined;
+
+    const raf = window.requestAnimationFrame(() => {
+      const vp = viewportRef.current;
+      if (!vp || vp.clientWidth <= 0 || vp.clientHeight <= 0) return;
+      fitView();
+      didInitialFitRef.current = true;
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [cards, fitView, layout]);
+
+  const fitViewRef = useRef(fitView);
+  fitViewRef.current = fitView;
+  const prevSideOpenRef = useRef(sideOpen);
+
+  useEffect(() => {
+    if (prevSideOpenRef.current === sideOpen) return undefined;
+    prevSideOpenRef.current = sideOpen;
+    const raf = window.requestAnimationFrame(() => fitViewRef.current());
+    return () => window.cancelAnimationFrame(raf);
+  }, [sideOpen]);
 
   useEffect(() => {
     if (snapshot.showMode) {

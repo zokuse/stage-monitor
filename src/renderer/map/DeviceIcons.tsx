@@ -1,5 +1,5 @@
 import React from 'react';
-import type { DeviceKind } from '../../../shared/types';
+import type { DeviceKind } from '../../shared/types';
 
 interface DeviceIconProps {
   kind: DeviceKind;

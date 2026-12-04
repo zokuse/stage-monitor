@@ -1,6 +1,6 @@
 import React from 'react';
-import type { RackLayout, SwitchState } from '../../../shared/types';
-import { RACK_HEAD_H, RACK_UNIT_H, RACK_W, SWITCH_MODELS } from '../signalMapHelpers';
+import type { RackLayout, SwitchState } from '../../shared/types';
+import { RACK_HEAD_H, RACK_UNIT_H, RACK_W, SWITCH_MODELS } from './signalMapHelpers';
 
 interface RackFaceplateProps {
   rack: RackLayout;

@@ -16,7 +16,7 @@ import type {
   MonitorSnapshot,
   ReportFormat,
 } from '../../shared/types';
-import { DeviceTable } from './DeviceTable';
+import { DeviceTable } from '../components/DeviceTable';
 
 interface ResultsViewProps {
   snapshot: MonitorSnapshot;

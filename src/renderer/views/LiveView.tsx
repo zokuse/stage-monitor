@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Minimize2, PinOff, Radio, RefreshCw } from 'lucide-react';
 import type { DiagnosticSeverity, MonitorSnapshot } from '../../shared/types';
-import { DeviceTable } from './DeviceTable';
+import { DeviceTable } from '../components/DeviceTable';
 
 interface LiveViewProps {
   snapshot: MonitorSnapshot;

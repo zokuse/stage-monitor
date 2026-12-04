@@ -1,6 +1,6 @@
 import React from 'react';
-import type { Department } from '../../../shared/types';
-import { DEPT_COLORS, SWATCH_COLORS } from '../signalMapHelpers';
+import type { Department } from '../../shared/types';
+import { DEPT_COLORS, SWATCH_COLORS } from './signalMapHelpers';
 
 interface SignalColorsModalProps {
   open: boolean;

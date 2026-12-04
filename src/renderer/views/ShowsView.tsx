@@ -10,7 +10,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { ShowLayout, ShowListResponse } from '../../shared/types';
-import { getBuiltinTemplates } from './signalMapHelpers';
+import { getBuiltinTemplates } from '../map/signalMapHelpers';
 
 interface ShowsViewProps {
   showsData: ShowListResponse;

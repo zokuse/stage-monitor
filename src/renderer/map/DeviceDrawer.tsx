@@ -1,7 +1,7 @@
 import React from 'react';
 import { Pin, PinOff, X } from 'lucide-react';
-import type { MonitorSnapshot, ShowLayout } from '../../../shared/types';
-import { resolveDeptColors, type MapCardModel } from '../signalMapHelpers';
+import type { MonitorSnapshot, ShowLayout } from '../../shared/types';
+import { resolveDeptColors, type MapCardModel } from './signalMapHelpers';
 import { DeviceIcon } from './DeviceIcons';
 
 interface DeviceDrawerProps {

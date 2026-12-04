@@ -9,7 +9,7 @@ import {
   formatCableLabel,
   getBuiltinTemplates,
   getVisibleMapCards,
-} from '../src/renderer/components/signalMapHelpers';
+} from '../src/renderer/map/signalMapHelpers';
 import type { MonitorSnapshot, ShowLayout } from '../src/shared/types';
 
 function baseSnapshot(overrides?: Partial<MonitorSnapshot>): MonitorSnapshot {

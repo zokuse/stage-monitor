@@ -1,7 +1,7 @@
 import React from 'react';
 import { Image as ImageIcon, Plus, Search, Tag, Trash2 } from 'lucide-react';
-import type { DeviceKind, FloorplanBackground, RackUnitType } from '../../../shared/types';
-import { RACK_UNIT_CATALOG, SWITCH_MODELS } from '../signalMapHelpers';
+import type { DeviceKind, FloorplanBackground, RackUnitType } from '../../shared/types';
+import { RACK_UNIT_CATALOG, SWITCH_MODELS } from './signalMapHelpers';
 import { DEVICE_ICON_LIST, DeviceIcon } from './DeviceIcons';
 
 interface HardwareLibraryProps {

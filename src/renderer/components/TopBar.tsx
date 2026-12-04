@@ -86,8 +86,8 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
         <div className="brand-mark" aria-hidden="true">
           <Radio size={18} />
         </div>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div className="brand-meta">
+          <div className="brand-title-row">
             <span className="brand-title">StageMonitor</span>
             <button
               type="button"
@@ -99,6 +99,152 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
               <FolderOpen size={12} />
               <span>{activeShowName}</span>
             </button>
+
+            <div className="update-wrap" ref={updateWrapRef}>
+              {upStatus === 'downloaded' ? (
+                <button
+                  type="button"
+                  className="update-btn is-downloaded"
+                  onClick={() => setUpdateOpen((v) => !v)}
+                  title="Update downloaded — ready to restart and install"
+                >
+                  <RotateCcw size={11} />
+                  <span>Restart to v{updateState?.availableVersion || 'new'}</span>
+                </button>
+              ) : upStatus === 'downloading' ? (
+                <button
+                  type="button"
+                  className="update-btn is-downloading"
+                  onClick={() => setUpdateOpen((v) => !v)}
+                  title="Downloading StageMonitor update"
+                >
+                  <ArrowDownToLine size={11} />
+                  <span>Updating {upPct}%</span>
+                </button>
+              ) : upStatus === 'available' ? (
+                <button
+                  type="button"
+                  className="update-btn is-available"
+                  onClick={() => setUpdateOpen((v) => !v)}
+                  title="New StageMonitor release available"
+                >
+                  <ArrowDownToLine size={11} />
+                  <span>Update v{updateState?.availableVersion}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="update-btn"
+                  onClick={() => setUpdateOpen((v) => !v)}
+                  title={`StageMonitor v${updateState?.currentVersion || '1.0.0'} — Check for updates`}
+                >
+                  <RefreshCw size={11} className={upStatus === 'checking' ? 'spin' : undefined} />
+                  <span>{upStatus === 'checking' ? 'Checking…' : `v${updateState?.currentVersion || '1.0.0'}`}</span>
+                </button>
+              )}
+
+              {updateOpen && (
+                <div className="update-popover">
+                  <div className="update-popover-head">
+                    <strong>StageMonitor v{updateState?.currentVersion || '1.0.0'}</strong>
+                    <span className={`badge ${
+                      upStatus === 'downloaded'
+                        ? 'badge-ok'
+                        : upStatus === 'available' || upStatus === 'downloading'
+                          ? 'badge-info'
+                          : upStatus === 'error'
+                            ? 'badge-problem'
+                            : 'badge-neutral'
+                    }`}>
+                      {upStatus === 'available'
+                        ? `v${updateState?.availableVersion} available`
+                        : upStatus === 'downloaded'
+                          ? 'Ready to install'
+                          : upStatus === 'downloading'
+                            ? `${upPct}%`
+                            : upStatus === 'checking'
+                              ? 'Checking'
+                              : upStatus === 'error'
+                                ? 'Error'
+                                : 'Up to date'}
+                    </span>
+                  </div>
+
+                  <div className="update-popover-body">
+                    {upStatus === 'available' && (
+                      <>
+                        <div className="update-msg">
+                          Version <strong>{updateState?.availableVersion}</strong> is ready to download from GitHub Releases.
+                        </div>
+                        {updateState?.releaseNotes && (
+                          <pre className="update-notes">{updateState.releaseNotes}</pre>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={onDownloadUpdate}
+                        >
+                          <ArrowDownToLine size={13} /> Download Update
+                        </button>
+                      </>
+                    )}
+
+                    {upStatus === 'downloading' && (
+                      <>
+                        <div className="update-msg">
+                          Downloading v{updateState?.availableVersion}… {upPct}%
+                          {speedText ? ` (${speedText})` : ''}
+                        </div>
+                        <div className="update-progress-track">
+                          <div className="update-progress-fill" style={{ width: `${upPct}%` }} />
+                        </div>
+                      </>
+                    )}
+
+                    {upStatus === 'downloaded' && (
+                      <>
+                        <div className="update-msg">
+                          Version <strong>{updateState?.availableVersion}</strong> has been downloaded and will also install on quit.
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm update-install-btn"
+                          onClick={onInstallUpdate}
+                        >
+                          <RotateCcw size={13} /> Restart &amp; Install
+                        </button>
+                      </>
+                    )}
+
+                    {(upStatus === 'idle' ||
+                      upStatus === 'checking' ||
+                      upStatus === 'not-available' ||
+                      upStatus === 'error') && (
+                      <>
+                        <div className="update-msg" style={upStatus === 'error' ? { color: '#fca5a5' } : undefined}>
+                          {upStatus === 'checking'
+                            ? 'Checking GitHub Releases for updates…'
+                            : upStatus === 'error'
+                              ? updateState?.error || 'Could not check for updates.'
+                              : upStatus === 'not-available'
+                                ? updateState?.error || 'You are on the latest version.'
+                                : 'Check GitHub Releases for newer versions.'}
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={upStatus === 'checking'}
+                          onClick={onCheckUpdates}
+                        >
+                          <RefreshCw size={13} className={upStatus === 'checking' ? 'spin' : undefined} />
+                          Check for Updates
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
           <div className="brand-sub">Show Network Diagnostics · Live Map</div>
         </div>
@@ -164,152 +310,6 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
             )}
           </div>
         )}
-
-        <div className="update-wrap" ref={updateWrapRef}>
-          {upStatus === 'downloaded' ? (
-            <button
-              type="button"
-              className="btn btn-sm update-btn is-downloaded"
-              onClick={() => setUpdateOpen((v) => !v)}
-              title="Update downloaded — ready to restart and install"
-            >
-              <RotateCcw size={13} />
-              Restart to v{updateState?.availableVersion || 'new'}
-            </button>
-          ) : upStatus === 'downloading' ? (
-            <button
-              type="button"
-              className="btn btn-sm update-btn is-downloading"
-              onClick={() => setUpdateOpen((v) => !v)}
-              title="Downloading StageMonitor update"
-            >
-              <ArrowDownToLine size={13} />
-              Updating {upPct}%
-            </button>
-          ) : upStatus === 'available' ? (
-            <button
-              type="button"
-              className="btn btn-sm update-btn is-available"
-              onClick={() => setUpdateOpen((v) => !v)}
-              title="New StageMonitor release available"
-            >
-              <ArrowDownToLine size={13} />
-              Update v{updateState?.availableVersion}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost update-btn"
-              onClick={() => setUpdateOpen((v) => !v)}
-              title={`StageMonitor v${updateState?.currentVersion || '1.0.0'} — Check for updates`}
-            >
-              <RefreshCw size={13} className={upStatus === 'checking' ? 'spin' : undefined} />
-              {upStatus === 'checking' ? 'Checking…' : `v${updateState?.currentVersion || '1.0.0'}`}
-            </button>
-          )}
-
-          {updateOpen && (
-            <div className="update-popover">
-              <div className="update-popover-head">
-                <strong>StageMonitor v{updateState?.currentVersion || '1.0.0'}</strong>
-                <span className={`badge ${
-                  upStatus === 'downloaded'
-                    ? 'badge-ok'
-                    : upStatus === 'available' || upStatus === 'downloading'
-                      ? 'badge-info'
-                      : upStatus === 'error'
-                        ? 'badge-problem'
-                        : 'badge-neutral'
-                }`}>
-                  {upStatus === 'available'
-                    ? `v${updateState?.availableVersion} available`
-                    : upStatus === 'downloaded'
-                      ? 'Ready to install'
-                      : upStatus === 'downloading'
-                        ? `${upPct}%`
-                        : upStatus === 'checking'
-                          ? 'Checking'
-                          : upStatus === 'error'
-                            ? 'Error'
-                            : 'Up to date'}
-                </span>
-              </div>
-
-              <div className="update-popover-body">
-                {upStatus === 'available' && (
-                  <>
-                    <div className="update-msg">
-                      Version <strong>{updateState?.availableVersion}</strong> is ready to download from GitHub Releases.
-                    </div>
-                    {updateState?.releaseNotes && (
-                      <pre className="update-notes">{updateState.releaseNotes}</pre>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      onClick={onDownloadUpdate}
-                    >
-                      <ArrowDownToLine size={13} /> Download Update
-                    </button>
-                  </>
-                )}
-
-                {upStatus === 'downloading' && (
-                  <>
-                    <div className="update-msg">
-                      Downloading v{updateState?.availableVersion}… {upPct}%
-                      {speedText ? ` (${speedText})` : ''}
-                    </div>
-                    <div className="update-progress-track">
-                      <div className="update-progress-fill" style={{ width: `${upPct}%` }} />
-                    </div>
-                  </>
-                )}
-
-                {upStatus === 'downloaded' && (
-                  <>
-                    <div className="update-msg">
-                      Version <strong>{updateState?.availableVersion}</strong> has been downloaded and will also install on quit.
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-sm update-install-btn"
-                      onClick={onInstallUpdate}
-                    >
-                      <RotateCcw size={13} /> Restart &amp; Install
-                    </button>
-                  </>
-                )}
-
-                {(upStatus === 'idle' ||
-                  upStatus === 'checking' ||
-                  upStatus === 'not-available' ||
-                  upStatus === 'error') && (
-                  <>
-                    <div className="update-msg" style={upStatus === 'error' ? { color: '#fca5a5' } : undefined}>
-                      {upStatus === 'checking'
-                        ? 'Checking GitHub Releases for updates…'
-                        : upStatus === 'error'
-                          ? updateState?.error || 'Could not check for updates.'
-                          : upStatus === 'not-available'
-                            ? updateState?.error || 'You are on the latest version.'
-                            : 'Check GitHub Releases for newer versions.'}
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={upStatus === 'checking'}
-                      onClick={onCheckUpdates}
-                    >
-                      <RefreshCw size={13} className={upStatus === 'checking' ? 'spin' : undefined} />
-                      Check for Updates
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
 
         <button
           type="button"

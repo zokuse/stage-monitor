@@ -94,10 +94,10 @@ select {
   top: 0;
   z-index: 30;
   height: 56px;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  gap: 14px;
   padding: 0 156px 0 20px;
   background: rgba(9, 12, 18, 0.96);
   border-bottom: 1px solid var(--border);
@@ -115,14 +115,28 @@ select {
 .topbar input,
 .topbar .nav-tabs,
 .topbar .nic-pill,
-.topbar .show-pill-btn {
+.topbar .show-pill-btn,
+.topbar .update-wrap {
   -webkit-app-region: no-drag;
 }
 
 .brand-group {
+  justify-self: start;
   display: flex;
   align-items: center;
   gap: 11px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.brand-meta {
+  min-width: 0;
+}
+
+.brand-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -143,12 +157,16 @@ select {
   font-weight: 700;
   font-size: 15px;
   letter-spacing: -0.02em;
+  flex-shrink: 0;
 }
 
 .brand-sub {
   font-size: 11px;
   color: var(--text-dim);
   letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .show-pill-btn {
@@ -164,6 +182,19 @@ select {
   color: var(--text-muted);
   cursor: pointer;
   transition: all 0.15s ease;
+  max-width: 150px;
+  white-space: nowrap;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.show-pill-btn svg {
+  flex-shrink: 0;
+}
+
+.show-pill-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .show-pill-btn:hover:not(:disabled) {
@@ -173,6 +204,8 @@ select {
 }
 
 .nav-tabs {
+  justify-self: center;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   background: rgba(7, 9, 14, 0.72);
@@ -216,6 +249,8 @@ select {
 }
 
 .topbar-right {
+  justify-self: end;
+  white-space: nowrap;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -2369,7 +2404,30 @@ table.data-table tr:hover td {
 /* Auto-Update TopBar Widget */
 .update-wrap {
   position: relative;
+  flex-shrink: 0;
   -webkit-app-region: no-drag;
+}
+
+.update-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.update-btn:hover {
+  color: var(--text);
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.1);
 }
 
 .update-btn.is-available {
@@ -2393,7 +2451,8 @@ table.data-table tr:hover td {
 .update-popover {
   position: absolute;
   top: calc(100% + 8px);
-  right: 0;
+  left: 0;
+  right: auto;
   width: 300px;
   padding: 13px 14px;
   border-radius: 12px;
