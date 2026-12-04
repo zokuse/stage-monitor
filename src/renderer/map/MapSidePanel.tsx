@@ -209,7 +209,7 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
                     {snapshot.artnetFlows.map((f) => (
                       <span
                         key={`a-${f.src}-${f.universe}`}
-                        className={`badge ${f.active ? 'badge-warn' : 'badge-neutral'}`}
+                        className={`badge ${f.active ? 'badge-ok' : 'badge-neutral'}`}
                       >
                         Art U{f.universe} ({f.rate}Hz)
                       </span>

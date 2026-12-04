@@ -21,7 +21,7 @@ import { evaluateBaselineDiff, switchModelSupportsSnmp } from './map/signalMapHe
 import { LiveView } from './views/LiveView';
 import { ShowsView } from './views/ShowsView';
 import { timecodeManager, type AudioInputOption } from './timecode/timecodeManager';
-import { playAlertChime } from './utils/alertSound';
+import { playAlertChime, unlockAlertAudio } from './utils/alertSound';
 
 function initialSteps(): Record<CheckStepId, CheckProgress> {
   return {
@@ -145,6 +145,8 @@ export const App: React.FC = () => {
   const prevUpdateStatusRef = useRef<string | undefined>(undefined);
   const alertHydratedRef = useRef(false);
   const prevProblemKeysRef = useRef<Set<string>>(new Set());
+  const latestSnapshotRef = useRef<MonitorSnapshot | null>(null);
+  latestSnapshotRef.current = snapshot;
 
   // Timecode
   const [timecode, setTimecode] = useState<TimecodeSnapshot>(() => timecodeManager.getSnapshot());
@@ -166,6 +168,17 @@ export const App: React.FC = () => {
     if (rackKey !== lastRackIpsJsonRef.current) {
       lastRackIpsJsonRef.current = rackKey;
       void window.stageMonitor.setRackIps(rackIps).catch(() => {});
+    }
+  }, []);
+
+  const flushPendingLayout = useCallback(async () => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (layoutDirtyRef.current && window.stageMonitor) {
+      layoutDirtyRef.current = false;
+      await window.stageMonitor.shows.saveLayout(latestLayoutRef.current).catch(() => {});
     }
   }, []);
 
@@ -222,6 +235,7 @@ export const App: React.FC = () => {
       }
       latestLayoutRef.current = nextLayout;
       layoutDirtyRef.current = false;
+      alertHydratedRef.current = false;
       setLayout(nextLayout);
       syncSwitchTargets(nextLayout);
       void window.stageMonitor
@@ -293,28 +307,31 @@ export const App: React.FC = () => {
       }
     }, 500);
 
-    const flushPendingLayout = () => {
-      if (saveTimerRef.current) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      if (layoutDirtyRef.current && window.stageMonitor) {
-        layoutDirtyRef.current = false;
-        void window.stageMonitor.shows.saveLayout(latestLayoutRef.current).catch(() => {});
-      }
+    const onUnload = () => {
+      void flushPendingLayout();
     };
 
-    window.addEventListener('beforeunload', flushPendingLayout);
+    const onGestureUnlock = () => {
+      unlockAlertAudio();
+      window.removeEventListener('pointerdown', onGestureUnlock);
+      window.removeEventListener('keydown', onGestureUnlock);
+    };
+
+    window.addEventListener('beforeunload', onUnload);
+    window.addEventListener('pointerdown', onGestureUnlock, { passive: true });
+    window.addEventListener('keydown', onGestureUnlock);
 
     return () => {
       unsubSnap();
       unsubProg();
       unsubUpdater?.();
       window.clearInterval(tcTimer);
-      window.removeEventListener('beforeunload', flushPendingLayout);
-      flushPendingLayout();
+      window.removeEventListener('beforeunload', onUnload);
+      window.removeEventListener('pointerdown', onGestureUnlock);
+      window.removeEventListener('keydown', onGestureUnlock);
+      void flushPendingLayout();
     };
-  }, [loadInterfaces, refreshShowsAndLayout]);
+  }, [flushPendingLayout, loadInterfaces, refreshShowsAndLayout]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -411,17 +428,22 @@ export const App: React.FC = () => {
       setSteps(initialSteps());
       setView('scanning');
 
-      const started = await window.stageMonitor.startMonitor(selectedName, options);
-      if (!started.ok) {
-        setErrorMsg(started.error || 'Could not start network monitor');
-        setView('setup');
-        return;
-      }
+      const curSnap = latestSnapshotRef.current;
+      const alreadyOnSameAdapter = Boolean(curSnap?.running && curSnap.iface?.name === selectedName);
 
-      if (started.iface) {
-        void window.stageMonitor.shows.setNetwork(
-          `${started.iface.network}/${started.iface.prefix}`,
-        );
+      if (!alreadyOnSameAdapter) {
+        const started = await window.stageMonitor.startMonitor(selectedName, options);
+        if (!started.ok) {
+          setErrorMsg(started.error || 'Could not start network monitor');
+          setView('setup');
+          return;
+        }
+
+        if (started.iface) {
+          void window.stageMonitor.shows.setNetwork(
+            `${started.iface.network}/${started.iface.prefix}`,
+          );
+        }
       }
 
       const result = await window.stageMonitor.runCheck(options);
@@ -432,7 +454,7 @@ export const App: React.FC = () => {
       }
 
       setSnapshot(result.snapshot);
-      setView('results');
+      setView(result.snapshot.overallSeverity === 'ok' ? 'map' : 'results');
     },
     [selectedName],
   );
@@ -482,6 +504,9 @@ export const App: React.FC = () => {
         localStorage.setItem('sm.alertMuted', next ? '1' : '0');
       } catch {
         // ignore
+      }
+      if (!next) {
+        playAlertChime('warn', true);
       }
       return next;
     });
@@ -655,11 +680,13 @@ export const App: React.FC = () => {
           currentLayout={layout}
           onRefreshShows={refreshShowsAndLayout}
           onOpenShow={async (id) => {
+            await flushPendingLayout();
             await window.stageMonitor.shows.open(id);
             await refreshShowsAndLayout();
             showToast('Switched active show');
           }}
           onCreateShow={async (name, initLayout) => {
+            await flushPendingLayout();
             await window.stageMonitor.shows.create(name, initLayout);
             await refreshShowsAndLayout();
             showToast(`Created "${name}"`);
@@ -673,10 +700,12 @@ export const App: React.FC = () => {
             await refreshShowsAndLayout();
           }}
           onExportShow={async () => {
+            await flushPendingLayout();
             const res = await window.stageMonitor.shows.exportShow();
             if (res.saved) showToast('Exported .stagemonitor show file');
           }}
           onImportShow={async () => {
+            await flushPendingLayout();
             const res = await window.stageMonitor.shows.importShow();
             if (res?.id) {
               await refreshShowsAndLayout();
@@ -691,6 +720,7 @@ export const App: React.FC = () => {
             showToast(`Saved template "${name}"`);
           }}
           onCreateFromTemplate={async (tplId, name) => {
+            await flushPendingLayout();
             const tplLayout = await window.stageMonitor.shows.getTemplate(tplId);
             await window.stageMonitor.shows.create(name, tplLayout);
             await refreshShowsAndLayout();

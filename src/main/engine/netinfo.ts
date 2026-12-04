@@ -83,6 +83,15 @@ export function intToIp(num: number): string {
   ].join('.');
 }
 
+export function isValidIpv4(ip: string): boolean {
+  try {
+    ipToInt(ip);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function maskToPrefix(netmask: string): number {
   const maskInt = ipToInt(netmask);
   let bits = 0;
@@ -297,13 +306,16 @@ export async function listInterfaces(): Promise<NetworkInterfaceInfo[]> {
   return all;
 }
 
-function parsePingLatency(stdout: string): number | null {
-  // Windows: time=12ms or time<1ms ; macOS/Linux: time=0.452 ms
-  const ltMatch = stdout.match(/time\s*<\s*1\s*ms/i);
+export function parsePingLatency(stdout: string): number | null {
+  // Support English (time), Indonesian (waktu), German (Zeit), French (temps), Spanish/Italian, etc.
+  const ltMatch = stdout.match(/(?:time|waktu|zeit|temps|tiempo|tempo)?\s*<\s*1\s*(?:ms|md)\b/i);
   if (ltMatch) return 1;
-  const numMatch = stdout.match(/time[=:]\s*([\d.]+)\s*ms/i);
-  if (!numMatch) return null;
-  const value = Number(numMatch[1]);
+  const namedMatch = stdout.match(
+    /(?:time|waktu|zeit|temps|tiempo|tempo)\s*[=:]\s*([\d.]+)\s*(?:ms|md)\b/i,
+  );
+  const genericMatch = namedMatch || stdout.match(/[=:]\s*([\d.]+)\s*(?:ms|md)\b/i);
+  if (!genericMatch) return null;
+  const value = Number(genericMatch[1]);
   return Number.isFinite(value) ? Math.round(value * 10) / 10 : null;
 }
 

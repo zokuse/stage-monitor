@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Minimize2, PinOff, Radio, RefreshCw } from 'lucide-react';
-import type { DiagnosticSeverity, MonitorSnapshot } from '../../shared/types';
+import type { MonitorSnapshot } from '../../shared/types';
 import { DeviceTable } from '../components/DeviceTable';
 
 interface LiveViewProps {
@@ -23,6 +23,7 @@ export const LiveView: React.FC<LiveViewProps> = ({
   onExitShowMode,
 }) => {
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
+  const [showAllListeners, setShowAllListeners] = useState(false);
 
   const watchedDevices = useMemo(
     () => snapshot.devices.filter((d) => d.watched),
@@ -40,11 +41,55 @@ export const LiveView: React.FC<LiveViewProps> = ({
     return reversed;
   }, [snapshot.events, logFilter]);
 
-  const badgeForPortStatus = (status: string): DiagnosticSeverity => {
-    if (status === 'free') return 'ok';
-    if (status === 'busy' || status === 'denied') return 'warn';
-    return 'problem';
-  };
+  const listenerRows = useMemo(() => {
+    return snapshot.protocols.map((pr) => {
+      const errText = pr.errors.join('; ');
+      if (!pr.listening && errText) {
+        const isBusy = /busy|use|eaddrinuse/i.test(errText);
+        return {
+          key: pr.key,
+          where: pr.where,
+          detail: errText,
+          statusText: isBusy ? 'IN USE' : 'BLOCKED',
+          badgeClass: isBusy ? 'badge-warn' : 'badge-problem',
+          isRelevant: true,
+        };
+      }
+      if (pr.age !== null && pr.age < 3000) {
+        return {
+          key: pr.key,
+          where: pr.where,
+          detail: pr.where,
+          statusText: `ACTIVE · ${pr.rate}/s`,
+          badgeClass: 'badge-ok',
+          isRelevant: true,
+        };
+      }
+      if (pr.total > 0) {
+        return {
+          key: pr.key,
+          where: pr.where,
+          detail: `${pr.total} pkt seen (${pr.where})`,
+          statusText: 'SEEN',
+          badgeClass: 'badge-info',
+          isRelevant: true,
+        };
+      }
+      return {
+        key: pr.key,
+        where: pr.where,
+        detail: pr.where,
+        statusText: 'LISTENING',
+        badgeClass: 'badge-neutral',
+        isRelevant: false,
+      };
+    });
+  }, [snapshot.protocols]);
+
+  const visibleListeners = useMemo(
+    () => (showAllListeners ? listenerRows : listenerRows.filter((r) => r.isRelevant)),
+    [listenerRows, showAllListeners],
+  );
 
   return (
     <div className="main-content">
@@ -58,14 +103,14 @@ export const LiveView: React.FC<LiveViewProps> = ({
         <div style={{ display: 'flex', gap: 8 }}>
           <button type="button" className="btn" onClick={onRunCheck}>
             <RefreshCw size={14} />
-            Re-sweep Network
+            Rescan
           </button>
         </div>
       </div>
 
-      {watchedDevices.length > 0 ? (
+      {watchedDevices.length > 0 && (
         <>
-          <h2 style={{ fontSize: 15 }}>Pinned Watchlist ({watchedDevices.length})</h2>
+          <h2 style={{ fontSize: 15 }}>Pinned Critical Devices ({watchedDevices.length})</h2>
           <div className="watchlist-grid">
             {watchedDevices.map((dev) => (
               <div key={dev.ip} className={`watch-card ${dev.online ? '' : 'offline'}`}>
@@ -76,7 +121,7 @@ export const LiveView: React.FC<LiveViewProps> = ({
                   </span>
                 </div>
                 <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 4 }}>
-                  {dev.label || dev.vendor || 'Unnamed device'}
+                  {dev.displayName || dev.vendor || 'Unnamed device'}
                 </div>
                 <div
                   style={{
@@ -107,11 +152,6 @@ export const LiveView: React.FC<LiveViewProps> = ({
             ))}
           </div>
         </>
-      ) : (
-        <div className="panel-card" style={{ marginBottom: 18, color: 'var(--text-muted)' }}>
-          Tip: Click <strong>Watch</strong> on any critical device (consoles, switches, media servers,
-          stageboxes) in the table below to probe it every 3 seconds and alert if it drops offline.
-        </div>
       )}
 
       <div className="live-layout">
@@ -124,24 +164,43 @@ export const LiveView: React.FC<LiveViewProps> = ({
 
         <aside className="sidebar-stack">
           <div className="panel-card">
-            <h2 style={{ fontSize: 15, marginBottom: 10 }}>
-              Show UDP Ports ({snapshot.portChecks.length})
-            </h2>
-            <div className="port-list">
-              {snapshot.portChecks.map((p) => (
-                <div key={p.port} className="port-row" title={p.detail || p.label}>
-                  <div>
-                    <span className="mono" style={{ fontWeight: 600 }}>
-                      {p.port}
-                    </span>{' '}
-                    <span style={{ color: 'var(--text-muted)' }}>{p.protocol}</span>
-                  </div>
-                  <span className={`badge badge-${badgeForPortStatus(p.status)}`}>
-                    {p.status.toUpperCase()}
-                  </span>
-                </div>
-              ))}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                marginBottom: 10,
+              }}
+            >
+              <h2 style={{ fontSize: 15, margin: 0 }}>
+                Protocol Listeners ({listenerRows.length})
+              </h2>
+              <button
+                type="button"
+                className="pill-btn"
+                style={{ padding: '2px 8px', fontSize: 11 }}
+                onClick={() => setShowAllListeners((v) => !v)}
+              >
+                {showAllListeners ? 'Active only' : `Show all (${listenerRows.length})`}
+              </button>
             </div>
+            {visibleListeners.length === 0 ? (
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                All {listenerRows.length} listeners ready — waiting for show traffic.
+              </div>
+            ) : (
+              <div className="port-list">
+                {visibleListeners.map((row) => (
+                  <div key={row.key} className="port-row" title={row.detail}>
+                    <div style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      <strong style={{ fontSize: 12 }}>{row.key}</strong>
+                    </div>
+                    <span className={`badge ${row.badgeClass}`}>{row.statusText}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="panel-card">

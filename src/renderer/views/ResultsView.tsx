@@ -177,7 +177,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   const activeUniverses =
     new Set(snapshot.artnetFlows.filter((f) => f.active).map((f) => `a:${f.universe}`)).size +
     new Set(snapshot.sacnFlows.filter((f) => f.active).map((f) => `s:${f.universe}`)).size;
-  const freePorts = snapshot.portChecks.filter((p) => p.status === 'free').length;
+  const onlineCount = snapshot.devices.filter((d) => d.online && !d.danteOffline).length;
 
   return (
     <div className="main-content">
@@ -202,16 +202,13 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
             </div>
             <div className="kpi-strip">
               <span className="kpi-chip">
-                Devices <strong>{snapshot.devices.length}</strong>
+                Online <strong>{onlineCount}/{snapshot.devices.length}</strong>
               </span>
               <span className="kpi-chip">
                 Findings <strong>{snapshot.findings.length}</strong>
               </span>
               <span className="kpi-chip">
                 Active Universes <strong>{activeUniverses}</strong>
-              </span>
-              <span className="kpi-chip">
-                Show Ports <strong>{freePorts}/{snapshot.portChecks.length}</strong>
               </span>
             </div>
           </div>
@@ -224,7 +221,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           </button>
           <button type="button" className="btn" onClick={onRunAgain}>
             <RefreshCw size={14} />
-            Run Again
+            Rescan
           </button>
           <button type="button" className="btn btn-ghost" onClick={() => onExportReport('pdf')}>
             <FileText size={14} />
@@ -244,11 +241,12 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       <section className="category-grid">
         {snapshot.categories.map((cat) => {
           const isActive = selectedCategory === cat.id;
+          const isIdle = cat.severity === 'ok' && /^(no |quiet|idle)/i.test(cat.headline);
           return (
             <button
               key={cat.id}
               type="button"
-              className={`cat-card ${isActive ? 'active' : ''}`}
+              className={`cat-card ${isActive ? 'active' : ''} ${isIdle ? 'is-idle' : ''}`}
               onClick={() => setSelectedCategory((prev) => (prev === cat.id ? 'all' : cat.id))}
             >
               <div className="cat-top">
@@ -369,7 +367,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         <div>
           <strong>{snapshot.devices.length} Discovered Device(s)</strong>
           <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
-            Manage custom labels, watchlist pins, UDP ports, and live reachability in the Devices tab.
+            Manage custom labels, pinned devices, protocol listeners, and live reachability in the
+            Devices tab.
           </div>
         </div>
         <button type="button" className="btn" onClick={onOpenDevices}>

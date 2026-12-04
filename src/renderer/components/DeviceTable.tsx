@@ -63,7 +63,7 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
               className={`pill-btn ${filter === 'watched' ? 'active' : ''}`}
               onClick={() => setFilter('watched')}
             >
-              Watched ({devices.filter((d) => d.watched).length})
+              Pinned ({devices.filter((d) => d.watched).length})
             </button>
             <button
               type="button"
@@ -109,19 +109,18 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
           <thead>
             <tr>
               <th>IP Address</th>
-              <th>Detected / Custom Name</th>
+              <th>Name</th>
               <th>Dept</th>
-              <th>MAC &amp; Flags</th>
-              <th>Vendor</th>
+              <th>Hardware</th>
               <th>Status</th>
               <th>Protocols</th>
-              <th>Watch</th>
+              <th>Pin</th>
             </tr>
           </thead>
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={8} style={{ color: 'var(--text-muted)', textAlign: 'center', padding: 20 }}>
+                <td colSpan={7} style={{ color: 'var(--text-muted)', textAlign: 'center', padding: 20 }}>
                   No devices match the current filter.
                 </td>
               </tr>
@@ -142,11 +141,17 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                 if (dev.seenBy.ping) tags.push('Ping');
                 if (dev.seenBy.arp) tags.push('ARP');
 
+                const showDetectedSub =
+                  Boolean(dev.label) &&
+                  Boolean(dev.displayName) &&
+                  dev.displayName !== dev.ip &&
+                  dev.displayName !== dev.label;
+
                 return (
                   <tr key={dev.ip}>
                     <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <span className="mono" style={{ fontWeight: 600 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap' }}>
+                        <span className="mono" style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
                           {dev.ip}
                         </span>
                         {!dev.isSelf && onOpenWebUi && (
@@ -160,15 +165,20 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                             <ExternalLink size={12} />
                           </button>
                         )}
-                        {dev.isSelf && <span className="badge badge-info">THIS PC</span>}
-                        {!dev.onAnyAdapterSubnet && (
-                          <span className="badge badge-warn">Off-Subnet</span>
-                        )}
-                        {hasConflict && <span className="badge badge-problem">IP Conflict</span>}
                       </div>
+                      {(dev.isSelf || !dev.onAnyAdapterSubnet || hasConflict) && (
+                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
+                          {dev.isSelf && <span className="badge badge-info">THIS PC</span>}
+                          {!dev.onAnyAdapterSubnet && (
+                            <span className="badge badge-warn">Off-Subnet</span>
+                          )}
+                          {hasConflict && <span className="badge badge-problem">IP Conflict</span>}
+                        </div>
+                      )}
                     </td>
                     <td>
                       <input
+                        key={`${dev.ip}:${dev.label || ''}`}
                         type="text"
                         className="inline-label-input"
                         placeholder={dev.displayName || 'Add label...'}
@@ -185,8 +195,8 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                           }
                         }}
                       />
-                      {!dev.label && dev.displayName && dev.displayName !== dev.ip && (
-                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      {showDetectedSub && (
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)', paddingLeft: 7 }}>
                           {dev.displayName}
                         </div>
                       )}
@@ -195,8 +205,11 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                       <span className={`dept-tag dept-${dev.department}`}>{dev.department}</span>
                     </td>
                     <td>
-                      <div className="mono" style={{ fontSize: 12 }}>
-                        {dev.mac || '—'}
+                      <div style={{ color: dev.vendor ? 'var(--text)' : 'var(--text-dim)', fontSize: 12.5 }}>
+                        {dev.vendor || '—'}
+                      </div>
+                      <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        {dev.mac || 'No MAC'}
                       </div>
                       {hasConflict && (
                         <div style={{ fontSize: 11, color: '#fca5a5' }}>
@@ -208,9 +221,6 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                           Private MAC
                         </span>
                       )}
-                    </td>
-                    <td style={{ color: dev.vendor ? 'var(--text)' : 'var(--text-dim)' }}>
-                      {dev.vendor || 'Unknown'}
                     </td>
                     <td>
                       {dev.online && !dev.danteOffline ? (
@@ -236,9 +246,10 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                           type="button"
                           className={`btn btn-sm ${dev.watched ? 'btn-primary' : 'btn-ghost'}`}
                           onClick={() => onToggleWatch(dev.ip, !dev.watched)}
+                          title="Pin as critical device — highlights card on Signal Map & escalates offline alerts"
                         >
                           {dev.watched ? <PinOff size={13} /> : <Pin size={13} />}
-                          {dev.watched ? 'Pinned' : 'Watch'}
+                          {dev.watched ? 'Pinned' : 'Pin'}
                         </button>
                       )}
                     </td>

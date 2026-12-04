@@ -5,10 +5,12 @@ import {
   intToIp,
   ipToInt,
   isLocallyAdministeredMac,
+  isValidIpv4,
   maskToPrefix,
   networkAddress,
   normalizeMac,
   parseArpOutput,
+  parsePingLatency,
   sameSubnet,
 } from '../src/main/engine/netinfo';
 
@@ -88,5 +90,19 @@ Interface: 192.168.1.50 --- 0xc
       { ip: '10.0.0.1', mac: '00:1a:2b:3c:4d:5e' },
       { ip: '10.0.0.5', mac: '00:50:c2:11:22:33' },
     ]);
+  });
+
+  it('validates IPv4 octets strictly and parses localized ping latencies', () => {
+    expect(isValidIpv4('2.0.0.1')).toBe(true);
+    expect(isValidIpv4('255.255.255.255')).toBe(true);
+    expect(isValidIpv4('999.0.0.1')).toBe(false);
+    expect(isValidIpv4('2.0.0')).toBe(false);
+
+    expect(parsePingLatency('Reply from 2.0.0.1: bytes=32 time=12ms TTL=64')).toBe(12);
+    expect(parsePingLatency('Reply from 2.0.0.1: bytes=32 time<1ms TTL=64')).toBe(1);
+    expect(parsePingLatency('Balasan dari 2.0.0.1: bita=32 waktu=3ms TTL=64')).toBe(3);
+    expect(parsePingLatency('Balasan dari 2.0.0.1: bita=32 waktu<1md TTL=64')).toBe(1);
+    expect(parsePingLatency('Antwort von 2.0.0.1: Bytes=32 Zeit=5ms TTL=64')).toBe(5);
+    expect(parsePingLatency('Request timed out.')).toBeNull();
   });
 });

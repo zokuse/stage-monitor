@@ -164,9 +164,21 @@ export async function readSwitch(ip: string, community: string): Promise<SwitchS
 
   try {
     const sys = await new Promise<Varbind[] | null>((resolve) => {
-      session.get([OID.sysName, OID.sysDescr], (err, vbs) => {
-        resolve(err || !vbs ? null : vbs);
-      });
+      let settled = false;
+      const done = (val: Varbind[] | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(guard);
+        resolve(val);
+      };
+      const guard = setTimeout(() => done(null), 8000);
+      try {
+        session.get([OID.sysName, OID.sysDescr], (err, vbs) => {
+          done(err || !vbs ? null : vbs);
+        });
+      } catch {
+        done(null);
+      }
     });
 
     if (!sys) {

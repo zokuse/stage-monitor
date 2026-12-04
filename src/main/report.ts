@@ -36,6 +36,20 @@ function resolveEndpointName(id: string, snap: MonitorSnapshot, layout?: ShowLay
   return id;
 }
 
+function formatProtocolStatus(pr: MonitorSnapshot['protocols'][number]): string {
+  const errText = pr.errors.join('; ');
+  if (!pr.listening && errText) {
+    return /busy|use|eaddrinuse/i.test(errText) ? `IN USE (${errText})` : `BLOCKED (${errText})`;
+  }
+  if (pr.age !== null && pr.age < 3000) {
+    return `ACTIVE (${pr.rate}/s)`;
+  }
+  if (pr.total > 0) {
+    return `SEEN (${pr.total} pkt)`;
+  }
+  return 'LISTENING';
+}
+
 export function buildTextReport(snap: MonitorSnapshot, layout?: ShowLayout): string {
   const lines: string[] = [];
   lines.push('StageMonitor — Pre-Show & Live Network Report');
@@ -123,9 +137,9 @@ export function buildTextReport(snap: MonitorSnapshot, layout?: ShowLayout): str
     lines.push('');
   }
 
-  lines.push('=== SHOW UDP PORTS ===');
-  for (const p of snap.portChecks) {
-    lines.push(`${String(p.port).padEnd(6)} ${p.protocol.padEnd(18)} ${p.status.toUpperCase()} ${p.detail || ''}`);
+  lines.push('=== PROTOCOL LISTENERS ===');
+  for (const pr of snap.protocols) {
+    lines.push(`${pr.key.padEnd(30)} ${formatProtocolStatus(pr).padEnd(20)} ${pr.where}`);
   }
 
   if (layout && (layout.racks.length > 0 || layout.cables.length > 0)) {
@@ -212,14 +226,13 @@ export function buildPdfHtmlReport(snap: MonitorSnapshot, layout?: ShowLayout): 
     ),
   ].join('');
 
-  const portRows = snap.portChecks
+  const listenerRows = snap.protocols
     .map(
-      (p) => `
+      (pr) => `
     <tr>
-      <td class="mono">${p.port}</td>
-      <td>${escapeHtml(p.protocol)}</td>
-      <td>${escapeHtml(p.label)}</td>
-      <td><strong>${escapeHtml(p.status.toUpperCase())}</strong></td>
+      <td><strong>${escapeHtml(pr.key)}</strong></td>
+      <td class="mono">${escapeHtml(pr.where)}</td>
+      <td><strong>${escapeHtml(formatProtocolStatus(pr))}</strong></td>
     </tr>`,
     )
     .join('');
@@ -330,10 +343,10 @@ export function buildPdfHtmlReport(snap: MonitorSnapshot, layout?: ShowLayout): 
   <table><thead><tr><th>Protocol</th><th>Universe</th><th>Source</th><th>Rate</th><th>State</th></tr></thead><tbody>${lightingRows}</tbody></table>`
       : ''
   }
-  <h2>Show UDP Port Listeners</h2>
+  <h2>Protocol Listeners</h2>
   <table>
-    <thead><tr><th>Port</th><th>Protocol</th><th>Description</th><th>Status</th></tr></thead>
-    <tbody>${portRows}</tbody>
+    <thead><tr><th>Protocol</th><th>Socket / Binding</th><th>Status</th></tr></thead>
+    <tbody>${listenerRows}</tbody>
   </table>
   ${patchSheetHtml}
 </body>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Copy,
   Download,
@@ -44,6 +44,36 @@ export const ShowsView: React.FC<ShowsViewProps> = ({
   const [newTplName, setNewTplName] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const confirmTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (confirmTimerRef.current) {
+        window.clearTimeout(confirmTimerRef.current);
+      }
+    };
+  }, []);
+
+  const requestDelete = (key: string, action: () => Promise<void>) => {
+    if (confirmDeleteKey === key) {
+      if (confirmTimerRef.current) {
+        window.clearTimeout(confirmTimerRef.current);
+        confirmTimerRef.current = null;
+      }
+      setConfirmDeleteKey(null);
+      void action();
+      return;
+    }
+    setConfirmDeleteKey(key);
+    if (confirmTimerRef.current) {
+      window.clearTimeout(confirmTimerRef.current);
+    }
+    confirmTimerRef.current = window.setTimeout(() => {
+      confirmTimerRef.current = null;
+      setConfirmDeleteKey(null);
+    }, 3500);
+  };
 
   const handleCreate = async () => {
     const name = newShowName.trim() || `Show ${showsData.shows.length + 1}`;
@@ -77,28 +107,35 @@ export const ShowsView: React.FC<ShowsViewProps> = ({
       </div>
 
       <div className="panel-card" style={{ marginBottom: 20 }}>
-        <h2 style={{ fontSize: 15 }}>Create New Show</h2>
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <input
-            type="text"
-            className="input"
-            style={{ flex: 1, minWidth: 220 }}
-            placeholder="Show name (e.g. Festival Main Stage 2026)"
-            value={newShowName}
-            onChange={(e) => setNewShowName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void handleCreate();
-            }}
-          />
-          <button type="button" className="btn btn-primary" onClick={() => void handleCreate()}>
-            <Plus size={15} />
-            Create Blank Show
-          </button>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            flexWrap: 'wrap',
+            marginBottom: 14,
+          }}
+        >
+          <h2 style={{ fontSize: 15, margin: 0 }}>Saved Shows ({showsData.shows.length})</h2>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <input
+              type="text"
+              className="input"
+              style={{ width: 240 }}
+              placeholder="New show name..."
+              value={newShowName}
+              onChange={(e) => setNewShowName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleCreate();
+              }}
+            />
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => void handleCreate()}>
+              <Plus size={14} />
+              Create Blank Show
+            </button>
+          </div>
         </div>
-      </div>
-
-      <div className="panel-card" style={{ marginBottom: 20 }}>
-        <h2 style={{ fontSize: 15 }}>Saved Shows ({showsData.shows.length})</h2>
         <div className="shows-grid">
           {showsData.shows.map((s) => {
             const isCurrent = s.id === showsData.currentId;
@@ -163,10 +200,10 @@ export const ShowsView: React.FC<ShowsViewProps> = ({
                     <button
                       type="button"
                       className="btn btn-sm btn-danger"
-                      onClick={() => void onDeleteShow(s.id)}
+                      onClick={() => requestDelete(`show:${s.id}`, () => onDeleteShow(s.id))}
                     >
                       <Trash2 size={13} />
-                      Delete
+                      {confirmDeleteKey === `show:${s.id}` ? 'Confirm?' : 'Delete'}
                     </button>
                   )}
                 </div>
@@ -227,9 +264,11 @@ export const ShowsView: React.FC<ShowsViewProps> = ({
                   <button
                     type="button"
                     className="btn btn-sm btn-danger"
-                    onClick={() => void onDeleteTemplate(t.id)}
+                    onClick={() => requestDelete(`tpl:${t.id}`, () => onDeleteTemplate(t.id))}
+                    title="Delete template (click twice to confirm)"
                   >
                     <Trash2 size={13} />
+                    {confirmDeleteKey === `tpl:${t.id}` && 'Confirm?'}
                   </button>
                 </div>
               </div>

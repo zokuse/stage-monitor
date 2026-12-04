@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Activity,
   ArrowDownToLine,
   FolderOpen,
   Map as MapIcon,
@@ -97,10 +96,10 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
             <span className="brand-title">StageMonitor</span>
             <button
               type="button"
-              className="show-pill-btn"
+              className={`show-pill-btn ${activeView === 'shows' ? 'active' : ''}`}
               disabled={isScanning}
               onClick={() => onSelectView('shows')}
-              title="Manage shows and templates"
+              title="Manage shows and layout templates"
             >
               <FolderOpen size={12} />
               <span>{activeShowName}</span>
@@ -252,29 +251,10 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
               )}
             </div>
           </div>
-          <div className="brand-sub">Show Network Diagnostics · Live Map</div>
         </div>
       </div>
 
       <nav className="nav-tabs" aria-label="Primary views">
-        <button
-          type="button"
-          className={`nav-tab ${activeView === 'setup' ? 'active' : ''}`}
-          disabled={isScanning}
-          onClick={() => onSelectView('setup')}
-        >
-          <Settings2 size={14} />
-          Setup
-        </button>
-        <button
-          type="button"
-          className={`nav-tab ${activeView === 'results' ? 'active' : ''}`}
-          disabled={!hasResults || isScanning}
-          onClick={() => onSelectView('results')}
-        >
-          <ShieldCheck size={14} />
-          Results
-        </button>
         <button
           type="button"
           className={`nav-tab ${activeView === 'map' ? 'active' : ''}`}
@@ -295,27 +275,45 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
         </button>
         <button
           type="button"
-          className={`nav-tab ${activeView === 'shows' ? 'active' : ''}`}
-          disabled={isScanning}
-          onClick={() => onSelectView('shows')}
+          className={`nav-tab ${activeView === 'results' ? 'active' : ''}`}
+          disabled={!hasResults || isScanning}
+          onClick={() => onSelectView('results')}
         >
-          <Activity size={14} />
-          Shows
+          <ShieldCheck size={14} />
+          Health
         </button>
       </nav>
 
       <div className="topbar-right">
-        {snapshot?.iface && (
-          <div className="nic-pill" title={`${snapshot.iface.label} (${snapshot.iface.mac})`}>
-            <span className={`dot ${hasResults ? overall : 'ok'}`} />
-            <span className="mono">
-              {snapshot.iface.address}/{snapshot.iface.prefix}
-            </span>
-            {hasResults && (
-              <span className={`badge badge-${overall}`}>{severityLabel(overall)}</span>
-            )}
-          </div>
-        )}
+        <button
+          type="button"
+          className={`nic-pill ${activeView === 'setup' ? 'active' : ''}`}
+          disabled={isScanning}
+          onClick={() => onSelectView('setup')}
+          title={
+            snapshot?.iface
+              ? `${snapshot.iface.label} (${snapshot.iface.mac}) — click to change adapter or timecode settings`
+              : 'Select network adapter & timecode settings'
+          }
+        >
+          {snapshot?.iface ? (
+            <>
+              <span className={`dot ${hasResults ? overall : 'ok'}`} />
+              <span className="mono">
+                {snapshot.iface.address}/{snapshot.iface.prefix}
+              </span>
+              {hasResults && (
+                <span className={`badge badge-${overall}`}>{severityLabel(overall)}</span>
+              )}
+              <Settings2 size={12} style={{ opacity: 0.7 }} />
+            </>
+          ) : (
+            <>
+              <Settings2 size={12} />
+              <span>Setup Adapter</span>
+            </>
+          )}
+        </button>
 
         <button
           type="button"

@@ -11,6 +11,7 @@ import {
   Minimize2,
   Palette,
   Pencil,
+  Pin,
   Radio,
   Redo2,
   Save,
@@ -171,7 +172,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   const [spaceDown, setSpaceDown] = useState(false);
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
 
-  const [sideOpen, setSideOpen] = useState(true);
+  const [sideOpen, setSideOpen] = useState(false);
   const [sideTab, setSideTab] = useState<SideTab>('alerts');
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
   const [gearOpen, setGearOpen] = useState(false);
@@ -343,14 +344,6 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
 
   const fitViewRef = useRef(fitView);
   fitViewRef.current = fitView;
-  const prevSideOpenRef = useRef(sideOpen);
-
-  useEffect(() => {
-    if (prevSideOpenRef.current === sideOpen) return undefined;
-    prevSideOpenRef.current = sideOpen;
-    const raf = window.requestAnimationFrame(() => fitViewRef.current());
-    return () => window.cancelAnimationFrame(raf);
-  }, [sideOpen]);
 
   useEffect(() => {
     if (snapshot.showMode) {
@@ -786,13 +779,37 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     };
   };
 
+  const dragCtxRef = useRef({
+    cableMode,
+    cableStart,
+    cards,
+    dragWiring,
+    layout,
+    onChangeLayout,
+    screenToWorld,
+    snapCoord,
+    zoom,
+  });
+  dragCtxRef.current = {
+    cableMode,
+    cableStart,
+    cards,
+    dragWiring,
+    layout,
+    onChangeLayout,
+    screenToWorld,
+    snapCoord,
+    zoom,
+  };
+
   useEffect(() => {
     let rafId: number | null = null;
     let pendingMove: { clientX: number; clientY: number } | null = null;
 
     const applyMove = (clientX: number, clientY: number) => {
-      if ((cableMode || dragWiring) && cableStart) {
-        setCursorWorld(screenToWorld(clientX, clientY));
+      const ctx = dragCtxRef.current;
+      if ((ctx.cableMode || ctx.dragWiring) && ctx.cableStart) {
+        setCursorWorld(ctx.screenToWorld(clientX, clientY));
       }
 
       const d = dragRef.current;
@@ -814,14 +831,14 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       }
 
       if (d.type === 'marquee') {
-        const cur = screenToWorld(clientX, clientY);
-        const start = screenToWorld(d.startClientX, d.startClientY);
+        const cur = ctx.screenToWorld(clientX, clientY);
+        const start = ctx.screenToWorld(d.startClientX, d.startClientY);
         setMarquee({ x1: start.x, y1: start.y, x2: cur.x, y2: cur.y });
         return;
       }
 
-      const worldDx = dx / zoom;
-      const worldDy = dy / zoom;
+      const worldDx = dx / ctx.zoom;
+      const worldDy = dy / ctx.zoom;
       let next = d.latestLayout;
 
       if (d.type === 'zoneResize' && d.zoneId) {
@@ -831,8 +848,8 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
             z.id === d.zoneId
               ? {
                   ...z,
-                  w: Math.max(180, snapCoord((d.origW || 320) + worldDx)),
-                  h: Math.max(120, snapCoord((d.origH || 220) + worldDy)),
+                  w: Math.max(180, ctx.snapCoord((d.origW || 320) + worldDx)),
+                  h: Math.max(120, ctx.snapCoord((d.origH || 220) + worldDy)),
                 }
               : z,
           ),
@@ -844,8 +861,8 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
         const labelMoves = new Map<string, { x: number; y: number }>();
 
         for (const it of d.items) {
-          const nx = snapCoord(it.origX + worldDx);
-          const ny = snapCoord(it.origY + worldDy);
+          const nx = ctx.snapCoord(it.origX + worldDx);
+          const ny = ctx.snapCoord(it.origY + worldDy);
           if (it.kind === 'card') {
             nextCards[it.id] = { ...(nextCards[it.id] || { x: it.origX, y: it.origY }), x: nx, y: ny };
           } else if (it.kind === 'zone') {
@@ -873,7 +890,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       }
 
       d.latestLayout = next;
-      onChangeLayout(next);
+      ctx.onChangeLayout(next);
     };
 
     const flushMove = () => {
@@ -891,6 +908,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     };
 
     const onUp = () => {
+      const ctx = dragCtxRef.current;
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
         rafId = null;
@@ -901,7 +919,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
         applyMove(pt.clientX, pt.clientY);
       }
 
-      if (dragWiring) {
+      if (ctx.dragWiring) {
         setDragWiring(false);
         setCableStart(null);
         setCursorWorld(null);
@@ -922,26 +940,26 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
               const hits = (r: { x: number; y: number; w: number; h: number }) =>
                 r.x < maxX && r.x + r.w > minX && r.y < maxY && r.y + r.h > minY;
               const picked: MultiItemRef[] = [];
-              for (const c of cards) {
-                const pos = layout.cards[c.id];
+              for (const c of ctx.cards) {
+                const pos = ctx.layout.cards[c.id];
                 if (pos) {
-                  const dim = cardDimensions(c.id, layout, c.dmxPorts?.length || 0);
+                  const dim = cardDimensions(c.id, ctx.layout, c.dmxPorts?.length || 0);
                   if (hits({ x: pos.x, y: pos.y, w: dim.w, h: dim.h })) {
                     picked.push({ kind: 'card', id: c.id });
                   }
                 }
               }
-              for (const z of layout.zones) {
+              for (const z of ctx.layout.zones) {
                 if (hits({ x: z.x, y: z.y, w: z.w, h: z.h })) {
                   picked.push({ kind: 'zone', id: z.id });
                 }
               }
-              for (const r of layout.racks) {
+              for (const r of ctx.layout.racks) {
                 if (hits(rackRect(r))) {
                   picked.push({ kind: 'rack', id: r.id });
                 }
               }
-              for (const l of layout.labels) {
+              for (const l of ctx.layout.labels) {
                 if (hits({ x: l.x, y: l.y, w: 120, h: 30 })) {
                   picked.push({ kind: 'label', id: l.id });
                 }
@@ -958,7 +976,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     const onBlur = () => {
       dragRef.current = null;
       setDragWiring(false);
-      if (!cableMode) {
+      if (!dragCtxRef.current.cableMode) {
         setCableStart(null);
         setCursorWorld(null);
       }
@@ -975,7 +993,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       window.removeEventListener('mouseup', onUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [cableMode, cableStart, cards, dragWiring, layout, onChangeLayout, screenToWorld, snapCoord, zoom]);
+  }, []);
 
   const finishWireTo = (targetId: string, portNum?: number) => {
     if (!cableStart) return;
@@ -1371,65 +1389,60 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     await window.stageMonitor.exportLog(text);
   };
 
-  // Top Connection Strip Chips
-  const connChips = useMemo(() => {
-    const catSev = (id: string) =>
-      snapshot.categories.find((c) => c.id === id)?.severity || 'ok';
-    const artActive = snapshot.artnetFlows.filter((f) => f.active).length;
-    const sacnActive = snapshot.sacnFlows.filter((f) => f.active).length;
-    const danteCount = snapshot.devices.filter((d) => d.dante).length;
-    const ptpCount = snapshot.ptpClocks.filter((c) => !c.stopped).length;
-    const oscActive = snapshot.oscFlows.filter((f) => f.active).length;
-
-    const mtc = snapshot.timecode.mtc.find((m) => m.running && m.tc);
-    const ltc = snapshot.timecode.ltc?.running ? snapshot.timecode.ltc : null;
-    const artTc = snapshot.artTimecode.find((a) => a.age < 3000);
-    const tcText = mtc
-      ? `MTC ${mtc.tc}`
-      : ltc
-        ? `LTC ${ltc.tc}`
-        : artTc
-          ? `ArtTC ${artTc.tc}`
-          : 'Idle';
-
-    return [
-      {
-        label: 'Adapter',
-        value: snapshot.iface ? `${snapshot.iface.address}/${snapshot.iface.prefix}` : 'None',
-        sev: catSev('adapter'),
-      },
-      {
-        label: 'Lighting',
-        value: artActive + sacnActive > 0 ? `${artActive} Art · ${sacnActive} sACN` : 'Quiet',
-        sev: catSev('lighting'),
-      },
-      {
-        label: 'Sound',
-        value: danteCount + ptpCount > 0 ? `${danteCount} Dante · ${ptpCount} PTP` : 'Quiet',
-        sev: catSev('sound'),
-      },
-      {
-        label: 'Timecode',
-        value: tcText,
-        sev: catSev('timecode'),
-      },
-      {
-        label: 'Control',
-        value: oscActive > 0 ? `${oscActive} OSC` : 'Quiet',
-        sev: catSev('control'),
-      },
-      {
-        label: 'Switches',
-        value:
-          snapshot.switches.length > 0
-            ? `${snapshot.switches.filter((s) => s.ok).length}/${snapshot.switches.length} SNMP`
-            : 'None',
-        sev: catSev('switches'),
-      },
-    ];
-  }, [snapshot]);
-
+  // Top Connection Strip (ShowPath-style: Adapter + IP/Mask/Network/Devices + All Protocol Pills)
   const onlineCount = snapshot.devices.filter((d) => d.online && !d.danteOffline).length;
+
+  const connHeader = useMemo(() => {
+    const shortLabels: Record<string, string> = {
+      'Art-Net': 'Art-Net',
+      sACN: 'sACN',
+      KiNET: 'KiNET',
+      PSN: 'PSN',
+      CITP: 'CITP',
+      OSC: 'OSC',
+      'Dante clock (PTPv1)': 'Dante clock',
+      'AES67 clock (PTPv2)': 'PTPv2',
+      'AES67 / Ravenna (SAP)': 'AES67',
+      'mDNS (Dante, NDI, QLab, MIDI)': 'mDNS',
+    };
+    const adapterSev =
+      snapshot.categories.find((c) => c.id === 'adapter')?.severity ||
+      (snapshot.iface ? 'ok' : 'problem');
+    const nicKind = !snapshot.iface
+      ? 'Disconnected'
+      : snapshot.iface.isWifi
+        ? 'Wi-Fi'
+        : snapshot.iface.isVirtual
+          ? 'Virtual'
+          : 'Wired';
+    const nicTitle = snapshot.iface ? `${nicKind} · ${snapshot.iface.label}` : 'No adapter';
+    const protoPills = snapshot.protocols.map((pr) => {
+      const hasErr = !pr.listening && pr.errors.length > 0;
+      const isLive = pr.age !== null && pr.age < 3000;
+      const state: 'live' | 'seen' | 'err' | 'idle' = hasErr
+        ? 'err'
+        : isLive
+          ? 'live'
+          : pr.total > 0
+            ? 'seen'
+            : 'idle';
+      const statusHint = hasErr
+        ? pr.errors.join('; ')
+        : isLive
+          ? `Active · ${pr.rate} pkt/s`
+          : pr.total > 0
+            ? `${pr.total} pkt seen`
+            : 'Listening';
+      return {
+        key: pr.key,
+        label: shortLabels[pr.key] || pr.key,
+        state,
+        rate: pr.rate,
+        title: `${pr.key} (${pr.where}) — ${statusHint}. Click to open Traffic.`,
+      };
+    });
+    return { adapterSev, nicTitle, protoPills };
+  }, [snapshot.categories, snapshot.iface, snapshot.protocols]);
   const activeTcText = useMemo(() => {
     const mtc = snapshot.timecode.mtc.find((m) => m.running && m.tc);
     if (mtc) return `MTC ${mtc.tc}`;
@@ -1458,6 +1471,15 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     }
     return null;
   }, [allCards, editing, layout.racks, sel]);
+
+  const rightPanelOpen = Boolean(selectedLiveCard) || sideOpen;
+  const prevRightOpenRef = useRef(rightPanelOpen);
+  useEffect(() => {
+    if (prevRightOpenRef.current === rightPanelOpen) return undefined;
+    prevRightOpenRef.current = rightPanelOpen;
+    const raf = window.requestAnimationFrame(() => fitViewRef.current());
+    return () => window.cancelAnimationFrame(raf);
+  }, [rightPanelOpen]);
 
   const cableRenderData = useMemo(() => {
     const pairCount: Record<string, number> = {};
@@ -1600,214 +1622,302 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       ) : (
         <>
           <div className="conn-bar">
-            {connChips.map((chip) => (
-              <div key={chip.label} className="conn-chip">
-                <span className={`dot ${chip.sev}`} />
-                <span className="conn-label">{chip.label}</span>
-                <span className="mono conn-val">{chip.value}</span>
-              </div>
-            ))}
-            {hiddenCount > 0 && (
-              <button
-                type="button"
-                className="pill-btn"
-                onClick={handleAutoArrange}
-                title="Click to auto-arrange and reveal hidden cards"
-              >
-                {hiddenCount} hidden (Restore)
-              </button>
-            )}
-          </div>
-
-          <div className="map-toolbar">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className={`btn btn-sm ${editing ? 'btn-primary' : ''}`}
-                onClick={() => {
-                  setEditing((v) => !v);
-                  cancelWiring();
-                }}
-              >
-                <Pencil size={13} />
-                {editing ? 'Done Editing' : 'Edit Layout'}
-              </button>
-
-              {editing && (
-                <>
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${cableMode ? 'btn-primary' : ''}`}
-                      onClick={() => {
-                        if (cableMode) {
-                          cancelWiring();
-                        } else {
-                          setCableMode(true);
-                          setCableStart(null);
-                          setDragWiring(false);
-                          setCursorWorld(null);
-                        }
-                      }}
-                    >
-                      <Zap size={13} />
-                      {cableMode
-                        ? cableStart
-                          ? 'Click Target...'
-                          : 'Click Source...'
-                        : 'Wire Cable'}
-                    </button>
-                    <select
-                      className="select"
-                      style={{ padding: '4px 8px', fontSize: 12 }}
-                      value={cableSignal}
-                      onChange={(e) => setCableSignal(e.target.value as CableSignal)}
-                    >
-                      {CABLE_SIGNALS.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </select>
+            <div className="conn-left">
+              <div className="conn-top">
+                <div className="conn-adapter">
+                  <span className={`dot ${connHeader.adapterSev}`} />
+                  <strong>{connHeader.nicTitle}</strong>
+                </div>
+                <div className="conn-metrics">
+                  <div className="conn-kv">
+                    <span className="conn-k">IP</span>
+                    <span className="mono conn-v">{snapshot.iface?.address || '—'}</span>
                   </div>
-
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${snapEnabled ? 'btn-primary' : 'btn-ghost'}`}
-                    onClick={() => commitLayout({ ...layout, snapGrid: !snapEnabled }, false)}
-                    title="Snap items to 10 px grid"
-                  >
-                    <Grid size={13} /> Snap
-                  </button>
-
-                  <div className="filter-pills" title="All cards size">
-                    {[
-                      { label: 'S', val: 0.85 },
-                      { label: 'M', val: 1 },
-                      { label: 'L', val: 1.2 },
-                    ].map((opt) => (
-                      <button
-                        key={opt.label}
-                        type="button"
-                        className={`pill-btn ${globalCardScale === opt.val ? 'active' : ''}`}
-                        onClick={() => commitLayout({ ...layout, cardScale: opt.val }, false)}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
+                  <div className="conn-kv">
+                    <span className="conn-k">Mask</span>
+                    <span className="mono conn-v">{snapshot.iface?.netmask || '—'}</span>
                   </div>
-
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost"
-                    onClick={() => setColorsOpen(true)}
-                    title="Customize department signal colours"
+                  <div className="conn-kv">
+                    <span className="conn-k">Network</span>
+                    <span className="mono conn-v">{snapshot.iface?.network || '—'}</span>
+                  </div>
+                  <div
+                    className="conn-kv"
+                    title={`${onlineCount} online of ${snapshot.devices.length} discovered`}
                   >
-                    <Palette size={13} /> Signal colours
-                  </button>
-
+                    <span className="conn-k">Devices</span>
+                    <span className="mono conn-v">{snapshot.devices.length} here</span>
+                  </div>
+                </div>
+                {hiddenCount > 0 && (
                   <button
                     type="button"
-                    className="btn btn-sm btn-ghost"
+                    className="pill-btn"
                     onClick={handleAutoArrange}
-                    title="Auto-arrange and unhide all cards"
+                    title="Click to auto-arrange and reveal hidden cards"
                   >
-                    <LayoutGrid size={13} /> Auto-arrange
+                    {hiddenCount} hidden (Restore)
                   </button>
+                )}
+              </div>
 
+              <div className="conn-protos">
+                {connHeader.protoPills.map((p) => (
                   <button
+                    key={p.key}
                     type="button"
-                    className="btn btn-sm btn-ghost"
-                    onClick={onSaveTemplateFromMap}
-                    title="Save current racks, zones & cables as a template"
+                    className={`conn-proto-pill is-${p.state}`}
+                    title={p.title}
+                    onClick={() => {
+                      if (selectedLiveCard) setSel(null);
+                      setSideOpen(true);
+                      setSideTab('traffic');
+                    }}
                   >
-                    <Save size={13} /> Save template
+                    <span className="conn-proto-dot" />
+                    <span>{p.label}</span>
+                    {p.state === 'live' && p.rate > 0 && (
+                      <span className="mono conn-proto-rate">{p.rate}/s</span>
+                    )}
                   </button>
-
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost"
-                    disabled={undoStack.length === 0}
-                    onClick={handleUndo}
-                    title="Undo (Ctrl+Z)"
-                  >
-                    <Undo2 size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost"
-                    disabled={redoStack.length === 0}
-                    onClick={handleRedo}
-                    title="Redo (Ctrl+Shift+Z)"
-                  >
-                    <Redo2 size={13} />
-                  </button>
-                  {(multiSel.length > 0 || (sel && sel.kind !== 'port')) && (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-danger"
-                      onClick={deleteSelection}
-                      title="Delete / hide selected"
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  )}
-                </>
-              )}
-
-              {snmpMsg && (
-                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{snmpMsg}</span>
-              )}
+                ))}
+              </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div className="conn-right">
+              <div className="conn-tool-group">
+                <button
+                  type="button"
+                  className={`conn-tool-btn ${editing ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setEditing((v) => !v);
+                    cancelWiring();
+                  }}
+                  title={editing ? 'Finish editing layout' : 'Edit racks, zones, and cable layout'}
+                >
+                  <Pencil size={13} />
+                  <span>{editing ? 'Done' : 'Edit'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="conn-tool-btn"
+                  onClick={() => setSearchOpen(true)}
+                  title="Quick search devices, IPs, universes, racks (Ctrl+K)"
+                  aria-label="Quick search (Ctrl+K)"
+                >
+                  <Search size={13} />
+                </button>
+                <button
+                  type="button"
+                  className={`conn-tool-btn ${layout.baseline ? 'is-baseline' : ''}`}
+                  onClick={handleToggleBaseline}
+                  title={
+                    layout.baseline
+                      ? `Baseline locked (${layout.baseline.devices.length} devices) — click to unlock`
+                      : 'Lock current online devices & universes as show baseline'
+                  }
+                >
+                  {layout.baseline ? <Lock size={13} /> : <Unlock size={13} />}
+                  <span>
+                    {layout.baseline ? `Baseline (${layout.baseline.devices.length})` : 'Baseline'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="conn-tool-btn"
+                  onClick={() => void handleExportPng()}
+                  title="Export Signal Map as PNG image"
+                  aria-label="Export PNG"
+                >
+                  <Camera size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="conn-tool-btn"
+                  onClick={() => setShortcutsOpen(true)}
+                  title="Keyboard shortcuts (?)"
+                  aria-label="Keyboard shortcuts"
+                >
+                  <HelpCircle size={13} />
+                </button>
+              </div>
+
               <button
                 type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={() => setSearchOpen(true)}
-                title="Quick search devices, IPs, universes, racks (Ctrl+K)"
+                className={`conn-panel-btn ${sideOpen && !selectedLiveCard ? 'is-open' : ''} ${
+                  mergedAlerts.length > 0 ? `has-alerts sev-${showStripSeverity}` : ''
+                }`}
+                onClick={() => {
+                  if (selectedLiveCard) {
+                    setSel(null);
+                    setSideOpen(true);
+                  } else {
+                    setSideOpen((v) => !v);
+                  }
+                }}
+                title="Toggle Alerts, Traffic & Log side panel"
               >
-                <Search size={13} /> Find
-              </button>
-              <button
-                type="button"
-                className={`btn btn-sm ${layout.baseline ? 'baseline-pill active' : 'btn-ghost'}`}
-                onClick={handleToggleBaseline}
-                title={
-                  layout.baseline
-                    ? `Baseline locked (${layout.baseline.devices.length} devices) — click to unlock`
-                    : 'Lock current online devices & universes as show baseline'
-                }
-              >
-                {layout.baseline ? <Lock size={13} /> : <Unlock size={13} />}
-                {layout.baseline ? `Baseline (${layout.baseline.devices.length})` : 'Lock Baseline'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={() => void handleExportPng()}
-                title="Export Signal Map as PNG image"
-              >
-                <Camera size={13} /> PNG
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={() => setShortcutsOpen(true)}
-                title="Keyboard shortcuts (?)"
-              >
-                <HelpCircle size={13} />
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={() => setSideOpen((v) => !v)}
-              >
-                {sideOpen ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
-                Panel
+                {mergedAlerts.length > 0 ? (
+                  <>
+                    <span
+                      className={`dot ${showStripSeverity === 'ok' ? 'warn' : showStripSeverity}`}
+                    />
+                    <span>Alerts</span>
+                    <span className="conn-alert-count mono">{mergedAlerts.length}</span>
+                  </>
+                ) : (
+                  <>
+                    {sideOpen && !selectedLiveCard ? (
+                      <ChevronRight size={13} />
+                    ) : (
+                      <ChevronLeft size={13} />
+                    )}
+                    <span>Panel</span>
+                  </>
+                )}
               </button>
             </div>
           </div>
+
+          {editing && (
+            <div className="map-toolbar">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    setEditing(false);
+                    cancelWiring();
+                  }}
+                >
+                  <Pencil size={13} />
+                  Done Editing
+                </button>
+
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${cableMode ? 'btn-primary' : ''}`}
+                    onClick={() => {
+                      if (cableMode) {
+                        cancelWiring();
+                      } else {
+                        setCableMode(true);
+                        setCableStart(null);
+                        setDragWiring(false);
+                        setCursorWorld(null);
+                      }
+                    }}
+                  >
+                    <Zap size={13} />
+                    {cableMode
+                      ? cableStart
+                        ? 'Click Target...'
+                        : 'Click Source...'
+                      : 'Wire Cable'}
+                  </button>
+                  <select
+                    className="select"
+                    style={{ padding: '4px 8px', fontSize: 12 }}
+                    value={cableSignal}
+                    onChange={(e) => setCableSignal(e.target.value as CableSignal)}
+                  >
+                    {CABLE_SIGNALS.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  className={`btn btn-sm ${snapEnabled ? 'btn-primary' : 'btn-ghost'}`}
+                  onClick={() => commitLayout({ ...layout, snapGrid: !snapEnabled }, false)}
+                  title="Snap items to 10 px grid"
+                >
+                  <Grid size={13} /> Snap
+                </button>
+
+                <div className="filter-pills" title="All cards size">
+                  {[
+                    { label: 'S', val: 0.85 },
+                    { label: 'M', val: 1 },
+                    { label: 'L', val: 1.2 },
+                  ].map((opt) => (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      className={`pill-btn ${globalCardScale === opt.val ? 'active' : ''}`}
+                      onClick={() => commitLayout({ ...layout, cardScale: opt.val }, false)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => setColorsOpen(true)}
+                  title="Customize department signal colours"
+                >
+                  <Palette size={13} /> Signal colours
+                </button>
+
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={handleAutoArrange}
+                  title="Auto-arrange and unhide all cards"
+                >
+                  <LayoutGrid size={13} /> Auto-arrange
+                </button>
+
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={onSaveTemplateFromMap}
+                  title="Save current racks, zones & cables as a template"
+                >
+                  <Save size={13} /> Save template
+                </button>
+
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  disabled={undoStack.length === 0}
+                  onClick={handleUndo}
+                  title="Undo (Ctrl+Z)"
+                >
+                  <Undo2 size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  disabled={redoStack.length === 0}
+                  onClick={handleRedo}
+                  title="Redo (Ctrl+Shift+Z)"
+                >
+                  <Redo2 size={13} />
+                </button>
+                {(multiSel.length > 0 || (sel && sel.kind !== 'port')) && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    onClick={deleteSelection}
+                    title="Delete / hide selected"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                )}
+
+                {snmpMsg && (
+                  <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{snmpMsg}</span>
+                )}
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -2267,8 +2377,8 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                   <div
                     key={c.id}
                     className={`map-card sev-${c.statusSeverity} ${c.offline ? 'blink-border' : ''} ${
-                      isSel ? 'selected' : ''
-                    }`}
+                      c.device?.watched ? 'is-pinned' : ''
+                    } ${isSel ? 'selected' : ''}`}
                     style={{
                       left: pos.x,
                       top: pos.y,
@@ -2342,7 +2452,14 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                           </span>
                         )}
                       </div>
-                      <span className={`dot ${c.statusSeverity}`} />
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                        {c.device?.watched && (
+                          <span className="card-pin-badge" title="Pinned critical device">
+                            <Pin size={10} />
+                          </span>
+                        )}
+                        <span className={`dot ${c.statusSeverity}`} />
+                      </div>
                     </div>
 
                     <div className="map-card-sub" title={c.sub}>
@@ -2442,18 +2559,6 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
               />
             )}
 
-            {/* Live Mode Device Drawer */}
-            <DeviceDrawer
-              card={selectedLiveCard}
-              snapshot={snapshot}
-              layout={layout}
-              onClose={() => setSel(null)}
-              onToggleWatch={onToggleWatch}
-              onUpdateLabel={onUpdateLabel}
-              onOpenWebUi={onOpenWebUi}
-              onRemovePlannedDevice={handleRemovePlannedDevice}
-            />
-
             {/* Floating Zoom Pill + Cable Labels Toggle */}
             <div className="zoombar" onMouseDown={(e) => e.stopPropagation()}>
               <button
@@ -2522,22 +2627,35 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
           )}
         </div>
 
-        {/* Collapsible Right Side Panel */}
-        {sideOpen && (
-          <MapSidePanel
+        {/* Docked Right Side Panel: Device Details OR Alerts/Traffic/Log */}
+        {selectedLiveCard ? (
+          <DeviceDrawer
+            card={selectedLiveCard}
             snapshot={snapshot}
-            mergedAlerts={mergedAlerts}
-            filteredEvents={filteredEvents}
-            sideTab={sideTab}
-            onChangeSideTab={setSideTab}
-            logFilter={logFilter}
-            onChangeLogFilter={setLogFilter}
-            gearOpen={gearOpen}
-            onToggleGear={() => setGearOpen((o) => !o)}
-            sidePrefs={sidePrefs}
-            onUpdateSidePref={updateSidePref}
-            onExportLog={() => void handleExportLog()}
+            layout={layout}
+            onClose={() => setSel(null)}
+            onToggleWatch={onToggleWatch}
+            onUpdateLabel={onUpdateLabel}
+            onOpenWebUi={onOpenWebUi}
+            onRemovePlannedDevice={handleRemovePlannedDevice}
           />
+        ) : (
+          sideOpen && (
+            <MapSidePanel
+              snapshot={snapshot}
+              mergedAlerts={mergedAlerts}
+              filteredEvents={filteredEvents}
+              sideTab={sideTab}
+              onChangeSideTab={setSideTab}
+              logFilter={logFilter}
+              onChangeLogFilter={setLogFilter}
+              gearOpen={gearOpen}
+              onToggleGear={() => setGearOpen((o) => !o)}
+              sidePrefs={sidePrefs}
+              onUpdateSidePref={updateSidePref}
+              onExportLog={() => void handleExportLog()}
+            />
+          )
         )}
       </div>
 

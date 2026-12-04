@@ -19,7 +19,7 @@ import type {
   TimecodeSnapshot,
 } from '../shared/types';
 import { NetworkMonitor } from './engine/monitor';
-import { listInterfaces, warmOuiCache } from './engine/netinfo';
+import { isValidIpv4, listInterfaces, warmOuiCache } from './engine/netinfo';
 import { buildPdfHtmlReport, buildTextReport } from './report';
 import { ShowStore } from './shows';
 import { AppUpdaterManager } from './updater';
@@ -394,7 +394,7 @@ function bootstrapMain(): void {
 
   ipcMain.handle('device:openWebUi', async (_event, rawIp: string) => {
     const ip = String(rawIp || '').trim();
-    if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) return false;
+    if (!isValidIpv4(ip)) return false;
     await shell.openExternal(`http://${ip}`);
     return true;
   });
@@ -572,6 +572,11 @@ function bootstrapMain(): void {
           fs.writeFileSync(result.filePath, pdfBytes);
         } finally {
           pdfWin.destroy();
+          try {
+            if (fs.existsSync(tmpHtml)) fs.unlinkSync(tmpHtml);
+          } catch {
+            // ignore temp cleanup failure
+          }
         }
       }
       shell.showItemInFolder(result.filePath);

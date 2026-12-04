@@ -173,6 +173,7 @@ export class NetworkMonitor extends EventEmitter {
   private probeBusy = false;
   private sweepBusy = false;
   private namesBusy = false;
+  private adapterOffline = false;
   private eventSeq = 0;
 
   private timecode: TimecodeSnapshot = {
@@ -247,6 +248,7 @@ export class NetworkMonitor extends EventEmitter {
     this.prevArtCounts.clear();
     this.prevSacnCounts.clear();
     this.prevOscCounts.clear();
+    this.adapterOffline = false;
   }
 
   public async start(
@@ -1960,9 +1962,39 @@ export class NetworkMonitor extends EventEmitter {
   }
 
   private async refreshInterfaces(): Promise<void> {
-    if (!this.running) return;
+    if (!this.running || !this.iface) return;
     try {
-      this.allInterfaces = await listInterfaces();
+      const list = await listInterfaces();
+      this.allInterfaces = list;
+      this.localIps = new Set(list.map((i) => i.address));
+
+      const match =
+        list.find((i) => i.name === this.iface?.name && !i.isLinkLocal) ||
+        list.find((i) => i.name === this.iface?.name);
+
+      if (!match) {
+        if (!this.adapterOffline) {
+          this.adapterOffline = true;
+          this.log('problem', `Network adapter ${this.iface.label} link lost`);
+          this.emitSnapshot();
+        }
+        return;
+      }
+
+      const ipChanged = match.address !== this.iface.address || match.netmask !== this.iface.netmask;
+      if (this.adapterOffline || ipChanged) {
+        this.iface = match;
+        this.adapterOffline = false;
+        this.ensureSelfDevice(match);
+        for (const u of Array.from(this.sacnJoined)) {
+          this.sacnJoined.delete(u);
+          this.joinSacnUniverse(u);
+        }
+        this.sendArtPoll();
+        this.queryMdns();
+        this.log('ok', `Network adapter ${match.label} (${match.address}/${match.prefix}) ready`);
+        this.emitSnapshot();
+      }
     } catch {
       // ignore
     }

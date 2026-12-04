@@ -128,9 +128,10 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
 
         {dev && !card.isSelf && (
           <div className="drawer-section">
-            <div className="hw-title">Label &amp; Watchlist</div>
+            <div className="hw-title">Label &amp; Pin</div>
             <div style={{ display: 'flex', gap: 6 }}>
               <input
+                key={`${card.ip}:${layout.deviceLabels?.[card.ip] || dev.label}`}
                 type="text"
                 className="input"
                 style={{ flex: 1 }}
@@ -145,9 +146,10 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
                 type="button"
                 className={`btn btn-sm ${dev.watched ? 'btn-primary' : ''}`}
                 onClick={() => onToggleWatch(card.ip, !dev.watched)}
+                title="Pin as critical device — highlights card on map & escalates offline alerts"
               >
                 {dev.watched ? <PinOff size={13} /> : <Pin size={13} />}
-                {dev.watched ? 'Pinned' : 'Watch'}
+                {dev.watched ? 'Pinned' : 'Pin'}
               </button>
             </div>
           </div>

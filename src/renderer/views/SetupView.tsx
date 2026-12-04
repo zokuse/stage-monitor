@@ -67,13 +67,8 @@ export const SetupView: React.FC<SetupViewProps> = ({
 
   return (
     <div className="main-content">
-      <div className="eyebrow">Pre-Show Network Check</div>
-      <h1>Verify your show network before doors open</h1>
-      <p className="lead">
-        Plug into the show switch and run a check. StageMonitor inspects your adapter, listens
-        passively to Art-Net, sACN, KiNET, PSN, CITP, OSC, PTP, SAP, and mDNS, sweeps the subnet,
-        and monitors switches and timecode without modifying any show gear.
-      </p>
+      <div className="eyebrow">Pre-Show Setup</div>
+      <h1 style={{ marginBottom: 18 }}>Select Show Network Adapter</h1>
 
       {errorMessage && <div className="error-banner">{errorMessage}</div>}
 
@@ -217,7 +212,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
               onClick={handleStart}
             >
               <Play size={17} fill="currentColor" />
-              Start Pre-Show Check
+              Start Scan
             </button>
             <label className="chk" style={{ marginTop: 2 }}>
               <input

@@ -96,6 +96,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {((card.device && !card.isSelf) || card.isPlanned) && (
             <input
+              key={`${card.ip}:${layout.deviceLabels?.[card.ip] || card.device?.label || cl.customName || ''}`}
               type="text"
               className="input"
               placeholder="Custom device label..."
@@ -125,9 +126,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               type="button"
               className={`btn btn-sm ${card.device.watched ? 'btn-primary' : ''}`}
               onClick={() => onToggleWatch(card.ip, !card.device?.watched)}
+              title="Pin as critical device — highlights card on Signal Map & escalates offline alerts"
             >
               {card.device.watched ? <PinOff size={13} /> : <Pin size={13} />}
-              {card.device.watched ? 'Unpin Watchlist' : 'Pin to Watchlist'}
+              {card.device.watched ? 'Unpin' : 'Pin Critical'}
             </button>
           )}
 
