@@ -180,10 +180,10 @@ export function classifyDevice(
     };
   }
 
-  // Show control / MIDI / OSC
-  if (d.seenBy.netMidi || d.seenBy.osc || d.seenBy.oscService) {
+  // Show control / Timecode / MIDI / OSC
+  if (d.seenBy.netMidi || d.seenBy.artTc || d.seenBy.osc || d.seenBy.oscService) {
     return {
-      kind: d.seenBy.netMidi ? 'midi' : 'laptop',
+      kind: d.seenBy.netMidi ? 'midi' : d.seenBy.artTc ? 'iface' : 'laptop',
       department: 'timecode',
       displayName: d.label || d.networkMidi || d.hostName || brand || d.ip,
       brand,

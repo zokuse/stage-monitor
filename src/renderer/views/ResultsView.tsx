@@ -14,6 +14,7 @@ import {
 import type {
   DiagnosticCategoryId,
   DiagnosticSeverity,
+  DmxSubscription,
   MonitorSnapshot,
   ReportFormat,
 } from '../../shared/types';
@@ -24,6 +25,7 @@ interface ResultsViewProps {
   onOpenSignalMap: () => void;
   onOpenDevices: () => void;
   onExportReport: (format: ReportFormat) => void;
+  onInspectDmx?: (sub: DmxSubscription) => void;
 }
 
 function bannerMeta(sev: DiagnosticSeverity): { title: string; subtitle: string } {
@@ -52,6 +54,7 @@ interface SenderRow {
   detail: string;
   rate: string;
   state: 'ok' | 'warn' | 'problem';
+  dmx?: DmxSubscription;
 }
 
 export const ResultsView: React.FC<ResultsViewProps> = ({
@@ -60,6 +63,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   onOpenSignalMap,
   onOpenDevices,
   onExportReport,
+  onInspectDmx,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<DiagnosticCategoryId | 'all'>('all');
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
@@ -80,6 +84,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         detail: `Universe ${f.universe}${f.seqJumps ? ` (${f.seqJumps} seq jumps)` : ''}`,
         rate: f.active ? `${f.rate} Hz` : 'Stopped',
         state: f.active ? 'ok' : 'warn',
+        dmx: { protocol: 'artnet', universe: f.universe, src: f.src },
       });
     }
     for (const f of snapshot.sacnFlows) {
@@ -89,6 +94,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         detail: `Universe ${f.universe} · Priority ${f.priority}`,
         rate: f.active ? `${f.rate} Hz` : 'Stopped',
         state: f.active ? 'ok' : 'warn',
+        dmx: { protocol: 'sacn', universe: f.universe, src: f.src },
       });
     }
     for (const c of snapshot.ptpClocks) {
@@ -351,7 +357,21 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                   <tr key={`${row.protocol}-${row.source}-${i}`}>
                     <td>{row.source}</td>
                     <td>{row.protocol}</td>
-                    <td className="mono">{row.detail}</td>
+                    <td className="mono">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span>{row.detail}</span>
+                        {row.dmx && onInspectDmx && (
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            style={{ padding: '1px 7px', fontSize: 10.5 }}
+                            onClick={() => onInspectDmx(row.dmx!)}
+                          >
+                            DMX
+                          </button>
+                        )}
+                      </div>
+                    </td>
                     <td>
                       <span className={`badge badge-${row.state}`}>{row.rate}</span>
                     </td>

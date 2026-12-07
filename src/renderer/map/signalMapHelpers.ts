@@ -153,6 +153,8 @@ export function buildMapCards(snap: MonitorSnapshot, layout?: ShowLayout): MapCa
     const artFlows = snap.artnetFlows.filter((f) => f.src === d.ip);
     const sacnFlows = snap.sacnFlows.filter((f) => f.src === d.ip);
     const oscFlows = snap.oscFlows.filter((f) => f.src === d.ip);
+    const artTc = snap.artTimecode.find((a) => a.src === d.ip);
+    const artTcActive = Boolean(artTc && artTc.age < 3000);
 
     const dmxPorts: DmxPortBadge[] | undefined = d.artnet
       ? d.artnet.ports
@@ -188,20 +190,29 @@ export function buildMapCards(snap: MonitorSnapshot, layout?: ShowLayout): MapCa
       const uStr = summarizeUniverses(artFlows.map((f) => f.universe));
       const rate = Math.max(...artFlows.map((f) => f.rate));
       statusText = anyStopped ? `Art-Net ${uStr} stopped` : `Art-Net ${uStr} · ${rate} Hz`;
+      if (artTcActive && artTc) statusText += ` · TC ${artTc.tc}`;
     } else if (sacnFlows.length > 0) {
       const anyStopped = sacnFlows.some((f) => !f.active);
       statusSeverity = anyStopped ? 'warn' : 'ok';
       const uStr = summarizeUniverses(sacnFlows.map((f) => f.universe));
       const rate = Math.max(...sacnFlows.map((f) => f.rate));
       statusText = anyStopped ? `sACN ${uStr} stopped` : `sACN ${uStr} · ${rate} Hz`;
+      if (artTcActive && artTc) statusText += ` · TC ${artTc.tc}`;
     } else if (oscFlows.length > 0) {
       const anyActive = oscFlows.some((f) => f.active);
       statusSeverity = anyActive ? 'ok' : 'warn';
       statusText = anyActive ? 'OSC active' : 'OSC quiet';
+      if (artTcActive && artTc) statusText += ` · TC ${artTc.tc}`;
     } else if (d.dante) {
       const isLeader = snap.ptpClocks.some((c) => c.src === d.ip && !c.stopped && c.version === 1);
       statusSeverity = 'ok';
       statusText = isLeader ? 'Dante · Clock Leader' : 'Dante Online';
+      if (artTcActive && artTc) statusText += ` · TC ${artTc.tc}`;
+    } else if (artTc && (artTcActive || (!d.artnet && !d.isSelf))) {
+      statusSeverity = artTcActive ? 'ok' : 'info';
+      statusText = artTcActive
+        ? `Art-Net TC ${artTc.tc} · ${artTc.fps} fps`
+        : 'Art-Net TC stopped';
     } else if (d.artnet) {
       const merging = d.artnet.ports.some((p) => p.merging);
       statusSeverity = merging ? 'warn' : 'ok';
@@ -271,6 +282,24 @@ export function buildMapCards(snap: MonitorSnapshot, layout?: ShowLayout): MapCa
         : l.level > 0.01
           ? 'Signal unreadable'
           : 'No audio signal',
+      isSelf: false,
+      isVirtual: true,
+      offline: false,
+    });
+  }
+
+  for (const a of snap.artTimecode) {
+    const sender = snap.devices.find((d) => d.ip === a.src);
+    const active = a.age < 3000;
+    cards.push({
+      id: `arttc:${a.src}`,
+      ip: a.src,
+      name: 'Art-Net TC',
+      sub: sender ? `${sender.displayName} · ${a.src}` : a.src,
+      dept: 'timecode',
+      kind: 'iface',
+      statusSeverity: active ? 'ok' : 'info',
+      statusText: active ? `${a.tc} · ${a.fps} fps` : 'Timecode stopped',
       isSelf: false,
       isVirtual: true,
       offline: false,
@@ -445,6 +474,20 @@ export function deriveAutoEdges(snap: MonitorSnapshot, cards: MapCardModel[]): A
     }
   }
 
+  for (const a of snap.artTimecode) {
+    if (cardIds.has(a.src) && cardIds.has(`arttc:${a.src}`)) {
+      edges.push({
+        id: `auto-arttc-${a.src}`,
+        fromId: a.src,
+        toId: `arttc:${a.src}`,
+        color: '#34D399',
+        label: `Art-Net TC · ${a.fps} fps`,
+        active: a.age < 3000,
+        kind: 'protocol',
+      });
+    }
+  }
+
   return edges;
 }
 
@@ -491,6 +534,20 @@ export function deriveSnmpMacEdges(
           });
         }
       }
+    }
+  }
+
+  for (const a of snap.artTimecode) {
+    if (cardIds.has(a.src) && cardIds.has(`arttc:${a.src}`)) {
+      edges.push({
+        id: `auto-arttc-${a.src}`,
+        fromId: a.src,
+        toId: `arttc:${a.src}`,
+        color: '#34D399',
+        label: `Art-Net TC · ${a.fps} fps`,
+        active: a.age < 3000,
+        kind: 'protocol',
+      });
     }
   }
 

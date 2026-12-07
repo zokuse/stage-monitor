@@ -5,6 +5,7 @@ import {
   captureBaseline,
   cardDimensions,
   computeCablePath,
+  deriveAutoEdges,
   deriveSnmpMacEdges,
   evaluateBaselineDiff,
   evaluateCableStatus,
@@ -689,5 +690,67 @@ describe('signalMapHelpers', () => {
     const r1 = rackRect({ id: 'r1', name: '1U Rack', x: 0, y: 0, size: 1, units: [u] });
     const r2 = rackRect({ id: 'r2', name: '2U Rack', x: 0, y: 0, size: 2, units: [u] });
     expect(r1.h).toBeLessThan(r2.h);
+  });
+
+  it('surfaces active Art-Net Timecode on pure TC devices and alongside DMX senders', () => {
+    const snap = baseSnapshot({
+      devices: [
+        ...baseSnapshot().devices,
+        {
+          ...baseSnapshot().devices[0],
+          ip: '10.0.0.50',
+          mac: '00:11:22:33:44:77',
+          department: 'timecode',
+          kind: 'iface',
+          displayName: 'TC Generator',
+          artnet: null,
+          seenBy: { artTc: true },
+        },
+      ],
+      artnetFlows: [
+        {
+          src: '10.0.0.20',
+          universe: 1,
+          rate: 44,
+          active: true,
+          lastSeen: 1950,
+          age: 50,
+          sourceCount: 1,
+        },
+      ],
+      artTimecode: [
+        { src: '10.0.0.50', tc: '01:00:00:12', fps: '25', age: 40 },
+        { src: '10.0.0.20', tc: '01:00:00:13', fps: '25', age: 40 },
+      ],
+    });
+
+    const cards = buildMapCards(snap);
+    const tcCard = cards.find((c) => c.id === '10.0.0.50');
+    expect(tcCard).toMatchObject({
+      dept: 'timecode',
+      statusSeverity: 'ok',
+      statusText: 'Art-Net TC 01:00:00:12 · 25 fps',
+    });
+
+    const dmxTcCard = cards.find((c) => c.id === '10.0.0.20');
+    expect(dmxTcCard?.statusSeverity).toBe('ok');
+    expect(dmxTcCard?.statusText).toContain('TC 01:00:00:13');
+
+    const virtualArtTc = cards.find((c) => c.id === 'arttc:10.0.0.50');
+    expect(virtualArtTc).toMatchObject({
+      dept: 'timecode',
+      isVirtual: true,
+      name: 'Art-Net TC',
+      statusSeverity: 'ok',
+      statusText: '01:00:00:12 · 25 fps',
+    });
+
+    const autoEdges = deriveAutoEdges(snap, cards);
+    expect(autoEdges.find((e) => e.id === 'auto-arttc-10.0.0.50')).toMatchObject({
+      fromId: '10.0.0.50',
+      toId: 'arttc:10.0.0.50',
+      label: 'Art-Net TC · 25 fps',
+      active: true,
+    });
   });
 });

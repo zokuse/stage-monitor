@@ -1,8 +1,9 @@
 import React from 'react';
-import { ExternalLink, Pin, PinOff, Trash2, X } from 'lucide-react';
-import type { MonitorSnapshot, ShowLayout } from '../../shared/types';
+import { Clock, ExternalLink, Pin, PinOff, Trash2, X } from 'lucide-react';
+import type { DmxSubscription, MonitorSnapshot, ShowLayout } from '../../shared/types';
 import { resolveDeptColors, type MapCardModel } from './signalMapHelpers';
 import { DeviceIcon } from './DeviceIcons';
+import { LiveTimecodeText } from '../components/LiveTimecodeText';
 
 interface DeviceDrawerProps {
   card: MapCardModel | null;
@@ -13,6 +14,8 @@ interface DeviceDrawerProps {
   onUpdateLabel: (ip: string, label: string) => void;
   onOpenWebUi: (ip: string) => void;
   onRemovePlannedDevice: (ip: string) => void;
+  onInspectDmx?: (sub: DmxSubscription) => void;
+  onOpenTimecode?: () => void;
 }
 
 export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
@@ -24,6 +27,8 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
   onUpdateLabel,
   onOpenWebUi,
   onRemovePlannedDevice,
+  onInspectDmx,
+  onOpenTimecode,
 }) => {
   if (!card) return null;
 
@@ -36,6 +41,15 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
   const artFlows = snapshot.artnetFlows.filter((f) => f.src === card.ip);
   const sacnFlows = snapshot.sacnFlows.filter((f) => f.src === card.ip);
   const oscFlows = snapshot.oscFlows.filter((f) => f.src === card.ip);
+  const mtcSource = card.id.startsWith('midi:')
+    ? snapshot.timecode.mtc.find((m) => `midi:${m.name}` === card.id) || null
+    : null;
+  const ltcSource = card.id === 'ltc:audio' ? snapshot.timecode.ltc : null;
+  const artTcSource = card.id.startsWith('arttc:')
+    ? snapshot.artTimecode.find((a) => `arttc:${a.src}` === card.id) || null
+    : !card.isVirtual
+      ? snapshot.artTimecode.find((a) => a.src === card.ip) || null
+      : null;
   const isPtpLeader = snapshot.ptpClocks.some(
     (c) => c.src === card.ip && !c.stopped && c.version === 1,
   );
@@ -213,13 +227,21 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
             {dev.artnet.ports.length > 0 && (
               <div className="dmx-port-pills" style={{ marginTop: 8 }}>
                 {dev.artnet.ports.map((p, idx) => (
-                  <span
+                  <button
                     key={`${p.bindIndex}-${idx}`}
-                    className={`dmx-pill ${p.merging ? 'merge' : p.outputActive ? 'active' : ''}`}
+                    type="button"
+                    className={`dmx-pill dmx-pill-btn ${p.merging ? 'merge' : p.outputActive ? 'active' : ''}`}
+                    title={`Inspect live ${p.outputSacn ? 'sACN' : 'Art-Net'} DMX channels for U${p.outUniverse}`}
+                    onClick={() =>
+                      onInspectDmx?.({
+                        protocol: p.outputSacn ? 'sacn' : 'artnet',
+                        universe: p.outUniverse,
+                      })
+                    }
                   >
                     P{idx + 1} · Out U{p.outUniverse}
                     {p.merging ? ' (Merge)' : p.outputActive ? ' (Active)' : ''}
-                  </span>
+                  </button>
                 ))}
               </div>
             )}
@@ -242,19 +264,151 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
           </div>
         )}
 
+        {(mtcSource || ltcSource || artTcSource) && (
+          <div className="drawer-section">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+              <div className="hw-title" style={{ marginBottom: 0 }}>Timecode</div>
+              {onOpenTimecode && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={onOpenTimecode}
+                >
+                  <Clock size={12} /> Timecode Inputs
+                </button>
+              )}
+            </div>
+            {mtcSource && (
+              <div className="drawer-kv">
+                <span>Protocol</span>
+                <span>MTC (MIDI)</span>
+                <span>Status</span>
+                <span>{mtcSource.running ? 'Running' : 'Stopped'}</span>
+                <span>Timecode</span>
+                <LiveTimecodeText
+                  source={{ kind: 'mtc', name: mtcSource.name }}
+                  fallback={mtcSource.tc || '—'}
+                  className="mono"
+                />
+                <span>Frame Rate</span>
+                <span>{mtcSource.fpsLabel || '—'}</span>
+                {mtcSource.jumpsRecent > 0 && (
+                  <>
+                    <span>Recent Jumps</span>
+                    <span className="mono" style={{ color: 'var(--warn)' }}>
+                      {mtcSource.jumpsRecent} ({mtcSource.lastJump || 'jump'})
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+            {ltcSource && (
+              <>
+                <div className="drawer-kv">
+                  <span>Protocol</span>
+                  <span>LTC (Audio · Ch {ltcSource.channel + 1})</span>
+                  <span>Audio Device</span>
+                  <span>{ltcSource.deviceLabel}</span>
+                  <span>Status</span>
+                  <span>
+                    {ltcSource.running
+                      ? 'Running'
+                      : ltcSource.level > 0.01
+                        ? 'Signal unreadable'
+                        : 'No audio signal'}
+                  </span>
+                  <span>Timecode</span>
+                  <LiveTimecodeText
+                    source={{ kind: 'ltc' }}
+                    fallback={ltcSource.tc || '—'}
+                    className="mono"
+                  />
+                  <span>Frame Rate</span>
+                  <span>
+                    {ltcSource.fpsLabel || '—'}
+                    {ltcSource.df ? ' (DF)' : ''}
+                  </span>
+                  {ltcSource.jumpsRecent > 0 && (
+                    <>
+                      <span>Recent Jumps</span>
+                      <span className="mono" style={{ color: 'var(--warn)' }}>
+                        {ltcSource.jumpsRecent} ({ltcSource.lastJump || 'jump'})
+                      </span>
+                    </>
+                  )}
+                </div>
+                <div style={{ marginTop: 8 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    <span>Input Level</span>
+                    <span className="mono">
+                      {ltcSource.level > 0.0001
+                        ? `${(20 * Math.log10(ltcSource.level)).toFixed(1)} dBFS`
+                        : '-inf dBFS'}
+                    </span>
+                  </div>
+                  <div className="tc-meter-track">
+                    <div
+                      className="tc-meter-fill"
+                      style={{ width: `${Math.min(100, Math.round(ltcSource.level * 220))}%` }}
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+            {artTcSource && (
+              <div className="drawer-kv">
+                <span>Protocol</span>
+                <span>Art-Net Timecode (UDP 6454)</span>
+                <span>Status</span>
+                <span>{artTcSource.age < 3000 ? 'Live' : 'Stopped'}</span>
+                <span>Timecode</span>
+                <LiveTimecodeText
+                  source={{ kind: 'arttc', src: artTcSource.src }}
+                  fallback={artTcSource.tc}
+                  className="mono"
+                />
+                <span>Frame Rate</span>
+                <span>{artTcSource.fps} fps</span>
+              </div>
+            )}
+          </div>
+        )}
+
         {(artFlows.length > 0 || sacnFlows.length > 0 || oscFlows.length > 0) && (
           <div className="drawer-section">
             <div className="hw-title">Active Streams</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
               {artFlows.map((f) => (
-                <div key={`a-${f.universe}`} className="mono">
-                  Art-Net U{f.universe} · {f.active ? `${f.rate} Hz` : 'Stopped'}
-                </div>
+                <button
+                  key={`a-${f.universe}`}
+                  type="button"
+                  className="drawer-stream-btn mono"
+                  title="Inspect live DMX channels"
+                  onClick={() =>
+                    onInspectDmx?.({ protocol: 'artnet', universe: f.universe, src: f.src })
+                  }
+                >
+                  <span>
+                    Art-Net U{f.universe} · {f.active ? `${f.rate} Hz` : 'Stopped'}
+                  </span>
+                  <span className="drawer-stream-act">DMX</span>
+                </button>
               ))}
               {sacnFlows.map((f) => (
-                <div key={`s-${f.cid}-${f.universe}`} className="mono">
-                  sACN U{f.universe} · prio {f.priority} · {f.active ? `${f.rate} Hz` : 'Stopped'}
-                </div>
+                <button
+                  key={`s-${f.cid}-${f.universe}`}
+                  type="button"
+                  className="drawer-stream-btn mono"
+                  title="Inspect live DMX channels"
+                  onClick={() =>
+                    onInspectDmx?.({ protocol: 'sacn', universe: f.universe, src: f.src })
+                  }
+                >
+                  <span>
+                    sACN U{f.universe} · prio {f.priority} · {f.active ? `${f.rate} Hz` : 'Stopped'}
+                  </span>
+                  <span className="drawer-stream-act">DMX</span>
+                </button>
               ))}
               {oscFlows.map((f) => (
                 <div key={`o-${f.port}`} className="mono">

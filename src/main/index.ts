@@ -13,6 +13,8 @@ import fs from 'fs';
 import path from 'path';
 import type {
   CheckOptions,
+  DiagnosticSeverity,
+  DmxSubscription,
   ReportFormat,
   ShowLayout,
   SwitchTarget,
@@ -264,6 +266,18 @@ function bootstrapMain(): void {
     }
   });
 
+  monitor.on('dmxFrame', (frame) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('dmx:frame', frame);
+    }
+  });
+
+  monitor.on('artTimecode', (info) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('timecode:arttc', info);
+    }
+  });
+
   app.on('second-instance', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (!mainWindow.isVisible()) mainWindow.show();
@@ -508,14 +522,47 @@ function bootstrapMain(): void {
     }
   });
 
-  ipcMain.handle('log:export', async (_event, text: string) => {
+  ipcMain.handle('dmx:subscribe', (_event, sub: DmxSubscription) => {
+    if (!sub || (sub.protocol !== 'artnet' && sub.protocol !== 'sacn')) return false;
+    const uni = Number(sub.universe);
+    if (!Number.isInteger(uni) || uni < 0 || uni > 65535) return false;
+    const src = typeof sub.src === 'string' && sub.src.trim() ? sub.src.trim() : undefined;
+    monitor.subscribeDmx({ protocol: sub.protocol, universe: uni, src });
+    return true;
+  });
+
+  ipcMain.handle('dmx:unsubscribe', () => {
+    monitor.unsubscribeDmx();
+    return true;
+  });
+
+  ipcMain.handle('log:append', (_event, severity: DiagnosticSeverity, message: string) => {
+    const validSevs = new Set<DiagnosticSeverity>(['ok', 'info', 'warn', 'problem']);
+    const sev: DiagnosticSeverity = validSevs.has(severity) ? severity : 'info';
+    const clean = String(message || '').trim().slice(0, 300);
+    if (!clean) return false;
+    monitor.log(sev, clean, true);
+    return true;
+  });
+
+  ipcMain.handle('log:clear', () => {
+    monitor.clearEvents();
+    return true;
+  });
+
+  ipcMain.handle('log:export', async (_event, text: string, format?: 'txt' | 'csv') => {
     if (!mainWindow || mainWindow.isDestroyed()) {
       return { saved: false, error: 'Window unavailable' };
     }
+    const isCsv = format === 'csv';
     const result = await dialog.showSaveDialog(mainWindow, {
-      title: 'Save StageMonitor Event Log',
-      defaultPath: `StageMonitor-log-${timestampSlug()}.txt`,
-      filters: [{ name: 'Text Log', extensions: ['txt'] }],
+      title: isCsv ? 'Save StageMonitor Event Log (CSV)' : 'Save StageMonitor Event Log',
+      defaultPath: `StageMonitor-log-${timestampSlug()}.${isCsv ? 'csv' : 'txt'}`,
+      filters: [
+        isCsv
+          ? { name: 'CSV File', extensions: ['csv'] }
+          : { name: 'Text Log', extensions: ['txt'] },
+      ],
     });
     if (result.canceled || !result.filePath) {
       return { saved: false };

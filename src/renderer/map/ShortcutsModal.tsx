@@ -72,7 +72,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ open, onClose })
             </p>
             <p>
               <span>Undo / Redo</span>
-              <kbd>Ctrl/⌘ + Z / Shift+Z</kbd>
+              <kbd>Ctrl/⌘ + Z / Y</kbd>
             </p>
           </div>
 

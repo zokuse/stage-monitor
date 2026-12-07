@@ -538,6 +538,26 @@ export interface CheckProgress {
   foundCount?: number;
 }
 
+export type DmxProtocol = 'artnet' | 'sacn';
+
+export interface DmxSubscription {
+  protocol: DmxProtocol;
+  universe: number;
+  src?: string;
+}
+
+export interface DmxFrame {
+  protocol: DmxProtocol;
+  universe: number;
+  src: string;
+  sourceName?: string;
+  priority?: number;
+  sequence: number;
+  rate: number;
+  channels: Uint8Array | number[];
+  timestamp: number;
+}
+
 export interface EngineEvent {
   id: string;
   timestamp: number;
@@ -659,13 +679,19 @@ export interface StageMonitorApi {
   setRackIps: (ips: string[]) => Promise<boolean>;
   setShowMode: (enabled: boolean) => Promise<boolean>;
   setTimecodeState: (tc: TimecodeSnapshot) => Promise<boolean>;
+  onArtTimecode: (cb: (info: ArtTimecodeInfo) => void) => () => void;
   setSwitches: (list: SwitchTarget[]) => Promise<boolean>;
   sweepSnmp: (community?: string) => Promise<DiscoveredSwitch[]>;
   openDeviceWebUi: (ip: string) => Promise<boolean>;
   requestMicAccess: () => Promise<boolean>;
   pickImage: () => Promise<PickedImageResult | null>;
   exportMapImage: (pngDataUrl: string) => Promise<ExportResult>;
-  exportLog: (text: string) => Promise<ExportResult>;
+  exportLog: (text: string, format?: 'txt' | 'csv') => Promise<ExportResult>;
+  appendLog: (severity: DiagnosticSeverity, message: string) => Promise<boolean>;
+  clearLog: () => Promise<boolean>;
+  subscribeDmx: (sub: DmxSubscription) => Promise<boolean>;
+  unsubscribeDmx: () => Promise<boolean>;
+  onDmxFrame: (cb: (frame: DmxFrame) => void) => () => void;
   exportReport: (format: ReportFormat) => Promise<ExportResult>;
   shows: {
     list: () => Promise<ShowListResponse>;

@@ -3,6 +3,8 @@ import type {
   CheckOptions,
   CheckProgress,
   CheckStepId,
+  DiagnosticFinding,
+  DmxSubscription,
   MonitorSnapshot,
   NetworkInterfaceInfo,
   ReportFormat,
@@ -13,6 +15,8 @@ import type {
   UpdateState,
 } from '../shared/types';
 import { TopBar, type ViewTab } from './components/TopBar';
+import { DmxViewerModal } from './components/DmxViewerModal';
+import { TimecodeModal } from './components/TimecodeModal';
 import { SetupView } from './views/SetupView';
 import { ScanningView } from './views/ScanningView';
 import { ResultsView } from './views/ResultsView';
@@ -145,8 +149,11 @@ export const App: React.FC = () => {
   const prevUpdateStatusRef = useRef<string | undefined>(undefined);
   const alertHydratedRef = useRef(false);
   const prevProblemKeysRef = useRef<Set<string>>(new Set());
+  const prevBaselineFindingsRef = useRef<Map<string, DiagnosticFinding>>(new Map());
   const latestSnapshotRef = useRef<MonitorSnapshot | null>(null);
   latestSnapshotRef.current = snapshot;
+  const [dmxTarget, setDmxTarget] = useState<DmxSubscription | null>(null);
+  const [tcModalOpen, setTcModalOpen] = useState(false);
 
   // Timecode
   const [timecode, setTimecode] = useState<TimecodeSnapshot>(() => timecodeManager.getSnapshot());
@@ -236,6 +243,7 @@ export const App: React.FC = () => {
       latestLayoutRef.current = nextLayout;
       layoutDirtyRef.current = false;
       alertHydratedRef.current = false;
+      prevBaselineFindingsRef.current = new Map();
       setLayout(nextLayout);
       syncSwitchTargets(nextLayout);
       void window.stageMonitor
@@ -264,6 +272,7 @@ export const App: React.FC = () => {
         const tcSnap = timecodeManager.getSnapshot();
         lastTcJsonRef.current = JSON.stringify(tcSnap);
         setTimecode(tcSnap);
+        void window.stageMonitor.setTimecodeState(tcSnap).catch(() => {});
       })
       .catch(() => {});
     void timecodeManager
@@ -297,6 +306,10 @@ export const App: React.FC = () => {
       prevUpdateStatusRef.current = st.status;
     });
 
+    const unsubArtTc = window.stageMonitor.onArtTimecode?.((info) => {
+      timecodeManager.ingestArtTimecode(info);
+    });
+
     const tcTimer = window.setInterval(() => {
       const tcSnap = timecodeManager.getSnapshot();
       const key = JSON.stringify(tcSnap);
@@ -325,6 +338,7 @@ export const App: React.FC = () => {
       unsubSnap();
       unsubProg();
       unsubUpdater?.();
+      unsubArtTc?.();
       window.clearInterval(tcTimer);
       window.removeEventListener('beforeunload', onUnload);
       window.removeEventListener('pointerdown', onGestureUnlock);
@@ -335,25 +349,28 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && snapshot?.showMode) {
+      if (e.key === 'Escape' && snapshot?.showMode && !tcModalOpen && !dmxTarget) {
         void window.stageMonitor.setShowMode(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [snapshot?.showMode]);
+  }, [dmxTarget, snapshot?.showMode, tcModalOpen]);
 
   useEffect(() => {
     if (!snapshot?.running) {
       alertHydratedRef.current = false;
       prevProblemKeysRef.current = new Set();
+      prevBaselineFindingsRef.current = new Map();
       return;
     }
+    const baseFindings = layout.baseline ? evaluateBaselineDiff(snapshot, layout.baseline) : [];
+    const nextBaseMap = new Map(baseFindings.map((f) => [f.id, f]));
     const curKeys = new Set<string>();
     for (const f of snapshot.findings) {
       if (f.severity === 'problem') curKeys.add(f.id);
     }
-    for (const f of evaluateBaselineDiff(snapshot, layout.baseline)) {
+    for (const f of baseFindings) {
       if (f.severity === 'problem') curKeys.add(f.id);
     }
     for (const d of snapshot.devices) {
@@ -364,8 +381,23 @@ export const App: React.FC = () => {
     if (!alertHydratedRef.current) {
       alertHydratedRef.current = true;
       prevProblemKeysRef.current = curKeys;
+      prevBaselineFindingsRef.current = nextBaseMap;
       return;
     }
+    if (layout.baseline) {
+      const prevBase = prevBaselineFindingsRef.current;
+      for (const f of baseFindings) {
+        if (!prevBase.has(f.id)) {
+          void window.stageMonitor?.appendLog(f.severity, `[Baseline] ${f.title}`).catch(() => {});
+        }
+      }
+      for (const [id, prev] of prevBase) {
+        if (!nextBaseMap.has(id)) {
+          void window.stageMonitor?.appendLog('ok', `[Baseline] Resolved: ${prev.title}`).catch(() => {});
+        }
+      }
+    }
+    prevBaselineFindingsRef.current = nextBaseMap;
     let hasNewProblem = false;
     for (const k of curKeys) {
       if (!prevProblemKeysRef.current.has(k)) {
@@ -398,6 +430,11 @@ export const App: React.FC = () => {
     },
     [syncSwitchTargets],
   );
+
+  const handleRefreshAudioInputs = useCallback(async () => {
+    const list = await timecodeManager.refreshAudioInputs(true);
+    setAudioInputs(list);
+  }, []);
 
   const handleChangeLtc = useCallback(
     async (deviceId: string, channel: number) => {
@@ -432,6 +469,7 @@ export const App: React.FC = () => {
       const alreadyOnSameAdapter = Boolean(curSnap?.running && curSnap.iface?.name === selectedName);
 
       if (!alreadyOnSameAdapter) {
+        timecodeManager.clearArtTimecode();
         const started = await window.stageMonitor.startMonitor(selectedName, options);
         if (!started.ok) {
           setErrorMsg(started.error || 'Could not start network monitor');
@@ -444,6 +482,10 @@ export const App: React.FC = () => {
             `${started.iface.network}/${started.iface.prefix}`,
           );
         }
+
+        const tcSnap = timecodeManager.getSnapshot();
+        lastTcJsonRef.current = JSON.stringify(tcSnap);
+        void window.stageMonitor.setTimecodeState(tcSnap).catch(() => {});
       }
 
       const result = await window.stageMonitor.runCheck(options);
@@ -570,6 +612,55 @@ export const App: React.FC = () => {
     [showToast],
   );
 
+  const handleExportLog = useCallback(
+    async (format: 'txt' | 'csv') => {
+      const events = latestSnapshotRef.current?.events || [];
+      const content =
+        format === 'csv'
+          ? [
+              'Timestamp,Severity,Message',
+              ...events.map((ev) => {
+                const esc = (s: string) => `"${s.replace(/"/g, '""')}"`;
+                return `${esc(new Date(ev.timestamp).toISOString())},${esc(ev.severity)},${esc(ev.message)}`;
+              }),
+            ].join('\n')
+          : events
+              .map(
+                (ev) =>
+                  `${new Date(ev.timestamp).toISOString()} [${ev.severity.toUpperCase()}] ${ev.message}`,
+              )
+              .join('\n');
+      const res = await window.stageMonitor.exportLog(content, format);
+      if (res.saved) {
+        showToast(`Saved ${format.toUpperCase()} event log`);
+      } else if (res.error) {
+        showToast(`Export error: ${res.error}`);
+      }
+    },
+    [showToast],
+  );
+
+  const handleCopyLog = useCallback(() => {
+    const events = latestSnapshotRef.current?.events || [];
+    const text = events
+      .map(
+        (ev) =>
+          `${new Date(ev.timestamp).toISOString()} [${ev.severity.toUpperCase()}] ${ev.message}`,
+      )
+      .join('\n');
+    void navigator.clipboard
+      ?.writeText(text)
+      .then(() => showToast('Copied event log'))
+      .catch(() => showToast('Could not copy log'));
+  }, [showToast]);
+
+  const handleClearLog = useCallback(() => {
+    void window.stageMonitor
+      .clearLog()
+      .then(() => showToast('Cleared event log'))
+      .catch(() => {});
+  }, [showToast]);
+
   const handleCheckUpdates = useCallback(() => {
     void window.stageMonitor?.updater?.check().then(setUpdateState).catch(() => {});
   }, []);
@@ -588,7 +679,7 @@ export const App: React.FC = () => {
   const hideTopBar = Boolean(snapshot?.showMode && view === 'map');
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${dmxTarget ? 'dmx-open' : ''}`}>
       {!hideTopBar && (
         <TopBar
           activeView={view}
@@ -621,6 +712,7 @@ export const App: React.FC = () => {
           selectedLtcDevice={ltcDeviceId}
           selectedLtcChannel={ltcChannel}
           onChangeLtc={(devId, ch) => void handleChangeLtc(devId, ch)}
+          onRefreshAudioInputs={() => void handleRefreshAudioInputs()}
           autoStart={autoStart}
           onToggleAutoStart={handleToggleAutoStart}
         />
@@ -637,11 +729,13 @@ export const App: React.FC = () => {
           onOpenSignalMap={() => setView('map')}
           onOpenDevices={() => setView('devices')}
           onExportReport={(fmt) => void handleExportReport(fmt)}
+          onInspectDmx={setDmxTarget}
         />
       )}
 
       {view === 'map' && snapshot && (
         <SignalMapView
+          showId={showsData.currentId}
           snapshot={snapshot}
           layout={layout}
           activeShowName={activeShowName}
@@ -651,6 +745,11 @@ export const App: React.FC = () => {
           onToggleWatch={(ip, w) => void handleToggleWatch(ip, w)}
           onUpdateLabel={(ip, l) => void handleUpdateLabel(ip, l)}
           onOpenWebUi={handleOpenWebUi}
+          onInspectDmx={setDmxTarget}
+          onOpenTimecode={() => setTcModalOpen(true)}
+          onCopyLog={handleCopyLog}
+          onExportLog={(fmt) => void handleExportLog(fmt)}
+          onClearLog={handleClearLog}
           onSaveTemplateFromMap={() => {
             const tplName = `${activeShowName} Template`;
             void window.stageMonitor.shows.saveTemplate(tplName, layout).then(async () => {
@@ -670,6 +769,9 @@ export const App: React.FC = () => {
           onToggleWatch={(ip, w) => void handleToggleWatch(ip, w)}
           onUpdateLabel={(ip, l) => void handleUpdateLabel(ip, l)}
           onOpenWebUi={handleOpenWebUi}
+          onCopyLog={handleCopyLog}
+          onExportLog={(fmt) => void handleExportLog(fmt)}
+          onClearLog={handleClearLog}
           onExitShowMode={() => void window.stageMonitor.setShowMode(false)}
         />
       )}
@@ -733,21 +835,31 @@ export const App: React.FC = () => {
         />
       )}
 
+      {snapshot && (
+        <DmxViewerModal
+          target={dmxTarget}
+          snapshot={snapshot}
+          onChangeTarget={setDmxTarget}
+          onClose={() => setDmxTarget(null)}
+        />
+      )}
+
+      {snapshot && (
+        <TimecodeModal
+          open={tcModalOpen}
+          snapshot={snapshot}
+          timecode={timecode}
+          audioInputs={audioInputs}
+          selectedLtcDevice={ltcDeviceId}
+          selectedLtcChannel={ltcChannel}
+          onChangeLtc={(devId, ch) => void handleChangeLtc(devId, ch)}
+          onRefreshAudioInputs={() => void handleRefreshAudioInputs()}
+          onClose={() => setTcModalOpen(false)}
+        />
+      )}
+
       {toast && (
-        <div
-          style={{
-            position: 'fixed',
-            bottom: 20,
-            left: '50%',
-            transform: 'translateX(-50%)',
-            background: 'var(--surface-3)',
-            border: '1px solid var(--border-strong)',
-            padding: '8px 16px',
-            borderRadius: 999,
-            fontSize: 13,
-            zIndex: 50,
-          }}
-        >
+        <div className="app-toast" role="status" aria-live="polite">
           {toast}
         </div>
       )}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { LtcDecoder, type LtcFrame } from '../src/renderer/timecode/ltcDecoder';
+import { addOneFrame, buildLtcWorkletCode } from '../src/renderer/timecode/timecodeManager';
 
 function buildLtcFrameBits(h: number, m: number, s: number, f: number, df = false): number[] {
   const bits = new Array<number>(80).fill(0);
@@ -65,5 +66,73 @@ describe('LtcDecoder', () => {
     expect(decoded).toContainEqual({ h: 12, m: 34, s: 56, f: 17, df: false });
     expect(decoded).toContainEqual({ h: 12, m: 34, s: 56, f: 18, df: false });
     expect(decoded).toContainEqual({ h: 12, m: 34, s: 56, f: 19, df: false });
+  });
+
+  it('builds valid AudioWorklet code even when LtcDecoder is minified to a different identifier', () => {
+    const fakeMinified = {
+      toString: () => LtcDecoder.toString().replace(/class\s+LtcDecoder\b/, 'class lx'),
+    };
+    const code = buildLtcWorkletCode(fakeMinified);
+    expect(code).not.toContain('new LtcDecoder(');
+    expect(code).toContain('new _LtcDecoder(');
+
+    const posted: Array<{ type: string; frame?: LtcFrame; rms?: number }> = [];
+    let registeredCtor: {
+      new (options: { processorOptions?: { channel?: number } }): {
+        process: (inputs: Float32Array[][]) => boolean;
+      };
+    } | null = null;
+
+    class StubAudioWorkletProcessor {
+      public port = {
+        postMessage: (msg: { type: string; frame?: LtcFrame; rms?: number }) => posted.push(msg),
+      };
+    }
+
+    const fn = new Function(
+      'AudioWorkletProcessor',
+      'registerProcessor',
+      'sampleRate',
+      code,
+    );
+    fn(
+      StubAudioWorkletProcessor,
+      (
+        _name: string,
+        ctor: {
+          new (options: { processorOptions?: { channel?: number } }): {
+            process: (inputs: Float32Array[][]) => boolean;
+          };
+        },
+      ) => {
+        registeredCtor = ctor;
+      },
+      48000,
+    );
+
+    expect(registeredCtor).not.toBeNull();
+    const proc = new registeredCtor!({ processorOptions: { channel: 0 } });
+    const stream = encodeBiphaseMark(
+      [
+        ...buildLtcFrameBits(1, 2, 3, 10),
+        ...buildLtcFrameBits(1, 2, 3, 11),
+        ...buildLtcFrameBits(1, 2, 3, 12),
+        ...buildLtcFrameBits(1, 2, 3, 13),
+      ],
+      24,
+    );
+    expect(proc.process([[stream]])).toBe(true);
+    const decodedFrames = posted.filter((m) => m.type === 'frame').map((m) => m.frame);
+    expect(decodedFrames).toContainEqual({ h: 1, m: 2, s: 3, f: 11, df: false });
+    expect(decodedFrames).toContainEqual({ h: 1, m: 2, s: 3, f: 12, df: false });
+  });
+
+  it('addOneFrame advances frames cleanly across 25 fps, 30 fps, and 29.97 drop-frame rollovers', () => {
+    expect(addOneFrame({ h: 1, m: 2, s: 3, f: 24 }, 25)).toEqual({ h: 1, m: 2, s: 4, f: 0 });
+    expect(addOneFrame({ h: 23, m: 59, s: 59, f: 29 }, 30)).toEqual({ h: 0, m: 0, s: 0, f: 0 });
+    // Non-10th minute skips frames 00 and 01 in 29.97 drop-frame
+    expect(addOneFrame({ h: 0, m: 0, s: 59, f: 29 }, 29.97)).toEqual({ h: 0, m: 1, s: 0, f: 2 });
+    // Every 10th minute preserves frames 00 and 01
+    expect(addOneFrame({ h: 0, m: 9, s: 59, f: 29 }, 29.97)).toEqual({ h: 0, m: 10, s: 0, f: 0 });
   });
 });

@@ -1,7 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  ArtTimecodeInfo,
   CheckOptions,
   CheckProgress,
+  DiagnosticSeverity,
+  DmxFrame,
+  DmxSubscription,
   MonitorSnapshot,
   ReportFormat,
   ShowLayout,
@@ -29,13 +33,33 @@ const api: StageMonitorApi = {
   setRackIps: (ips: string[]) => ipcRenderer.invoke('device:rackIps', ips),
   setShowMode: (enabled: boolean) => ipcRenderer.invoke('app:showMode', enabled),
   setTimecodeState: (tc: TimecodeSnapshot) => ipcRenderer.invoke('timecode:update', tc),
+  onArtTimecode: (cb: (info: ArtTimecodeInfo) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, info: ArtTimecodeInfo) => cb(info);
+    ipcRenderer.on('timecode:arttc', handler);
+    return () => {
+      ipcRenderer.removeListener('timecode:arttc', handler);
+    };
+  },
   setSwitches: (list: SwitchTarget[]) => ipcRenderer.invoke('snmp:set', list),
   sweepSnmp: (community?: string) => ipcRenderer.invoke('snmp:sweep', community),
   openDeviceWebUi: (ip: string) => ipcRenderer.invoke('device:openWebUi', ip),
   requestMicAccess: () => ipcRenderer.invoke('mic:access'),
   pickImage: () => ipcRenderer.invoke('image:pick'),
   exportMapImage: (pngDataUrl: string) => ipcRenderer.invoke('map:exportPng', pngDataUrl),
-  exportLog: (text: string) => ipcRenderer.invoke('log:export', text),
+  exportLog: (text: string, format?: 'txt' | 'csv') =>
+    ipcRenderer.invoke('log:export', text, format),
+  appendLog: (severity: DiagnosticSeverity, message: string) =>
+    ipcRenderer.invoke('log:append', severity, message),
+  clearLog: () => ipcRenderer.invoke('log:clear'),
+  subscribeDmx: (sub: DmxSubscription) => ipcRenderer.invoke('dmx:subscribe', sub),
+  unsubscribeDmx: () => ipcRenderer.invoke('dmx:unsubscribe'),
+  onDmxFrame: (cb: (frame: DmxFrame) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, frame: DmxFrame) => cb(frame);
+    ipcRenderer.on('dmx:frame', handler);
+    return () => {
+      ipcRenderer.removeListener('dmx:frame', handler);
+    };
+  },
   exportReport: (format: ReportFormat) => ipcRenderer.invoke('report:export', format),
   shows: {
     list: () => ipcRenderer.invoke('shows:list'),

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   buildArtIpProgQuery,
   buildArtPoll,
+  extractArtNetDmxChannels,
+  extractSacnDmxChannels,
   parseArtNet,
   parseCitp,
   parseKinet,
@@ -194,5 +196,62 @@ describe('sACN, OSC, PTP, PSN, CITP, KiNET, SAP parsers', () => {
       port: 5004,
       format: 'L24 48 kHz · 2 ch',
     });
+  });
+});
+
+describe('DMX channel extractors', () => {
+  it('extracts Art-Net DMX512 channel payloads cleanly', () => {
+    const full = Buffer.alloc(18 + 512);
+    Buffer.from('Art-Net\0', 'ascii').copy(full, 0);
+    full.writeUInt16LE(0x5000, 8);
+    full.writeUInt16BE(512, 16);
+    full[18] = 255;
+    full[18 + 5] = 128;
+    full[18 + 511] = 64;
+
+    const chFull = extractArtNetDmxChannels(full);
+    expect(chFull).not.toBeNull();
+    expect(chFull?.length).toBe(512);
+    expect(chFull?.[0]).toBe(255);
+    expect(chFull?.[5]).toBe(128);
+    expect(chFull?.[511]).toBe(64);
+
+    const partial = Buffer.alloc(18 + 10);
+    Buffer.from('Art-Net\0', 'ascii').copy(partial, 0);
+    partial.writeUInt16LE(0x5000, 8);
+    partial.writeUInt16BE(4, 16);
+    partial[18] = 100;
+    partial[18 + 3] = 200;
+    partial[18 + 4] = 99; // past declared length
+    const chPartial = extractArtNetDmxChannels(partial);
+    expect(chPartial?.[0]).toBe(100);
+    expect(chPartial?.[3]).toBe(200);
+    expect(chPartial?.[4]).toBe(0);
+
+    expect(extractArtNetDmxChannels(buildArtPoll())).toBeNull();
+    expect(extractArtNetDmxChannels(Buffer.alloc(12))).toBeNull();
+  });
+
+  it('extracts sACN start-code-0 DMX512 channel payloads and skips non-DMX packets', () => {
+    const sacn = Buffer.alloc(126 + 8);
+    Buffer.from('ASC-E1.17\0\0\0', 'ascii').copy(sacn, 4);
+    sacn.writeUInt32BE(0x00000004, 18);
+    sacn.writeUInt16BE(9, 123); // 1 start code + 8 channels
+    sacn[125] = 0; // DMX start code
+    sacn[126] = 250;
+    sacn[126 + 7] = 77;
+
+    const ch = extractSacnDmxChannels(sacn);
+    expect(ch).not.toBeNull();
+    expect(ch?.length).toBe(512);
+    expect(ch?.[0]).toBe(250);
+    expect(ch?.[7]).toBe(77);
+    expect(ch?.[8]).toBe(0);
+
+    // Non-zero start code (per-channel priority = 0xdd) should be ignored
+    const prioPkt = Buffer.from(sacn);
+    prioPkt[125] = 0xdd;
+    expect(extractSacnDmxChannels(prioPkt)).toBeNull();
+    expect(extractSacnDmxChannels(Buffer.alloc(80))).toBeNull();
   });
 });

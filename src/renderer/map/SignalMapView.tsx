@@ -3,6 +3,7 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Grid,
   HelpCircle,
   LayoutGrid,
@@ -29,6 +30,7 @@ import type {
   Department,
   DeviceKind,
   DiscoveredDevice,
+  DmxSubscription,
   FloorplanBackground,
   MapLabel,
   MonitorSnapshot,
@@ -71,8 +73,10 @@ import { renderSignalMapPng } from './mapExport';
 import { RackFaceplate } from './RackFaceplate';
 import { ShortcutsModal } from './ShortcutsModal';
 import { SignalColorsModal } from './SignalColorsModal';
+import { LiveTimecodeText } from '../components/LiveTimecodeText';
 
 interface SignalMapViewProps {
+  showId: string;
   snapshot: MonitorSnapshot;
   layout: ShowLayout;
   activeShowName: string;
@@ -82,6 +86,11 @@ interface SignalMapViewProps {
   onToggleWatch: (ip: string, watched: boolean) => void;
   onUpdateLabel: (ip: string, label: string) => void;
   onOpenWebUi: (ip: string) => void;
+  onInspectDmx: (sub: DmxSubscription) => void;
+  onOpenTimecode: () => void;
+  onCopyLog: () => void;
+  onExportLog: (format: 'txt' | 'csv') => void;
+  onClearLog: () => void;
   onSaveTemplateFromMap: () => void;
   onNotify: (msg: string) => void;
   onExitShowMode: () => void;
@@ -121,6 +130,7 @@ let localUidSeq = 1;
 const nextUid = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${localUidSeq++}`;
 
 export const SignalMapView: React.FC<SignalMapViewProps> = ({
+  showId,
   snapshot,
   layout,
   activeShowName,
@@ -130,6 +140,11 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   onToggleWatch,
   onUpdateLabel,
   onOpenWebUi,
+  onInspectDmx,
+  onOpenTimecode,
+  onCopyLog,
+  onExportLog,
+  onClearLog,
   onSaveTemplateFromMap,
   onNotify,
   onExitShowMode,
@@ -175,6 +190,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   const [sideOpen, setSideOpen] = useState(false);
   const [sideTab, setSideTab] = useState<SideTab>('alerts');
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
+  const [logQuery, setLogQuery] = useState('');
   const [gearOpen, setGearOpen] = useState(false);
   const [sidePrefs, setSidePrefs] = useState<SidePrefs>(loadSidePrefs);
 
@@ -262,26 +278,31 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   );
 
   const handleUndo = useCallback(() => {
-    setUndoStack((u) => {
-      if (u.length === 0) return u;
-      const prev = u[u.length - 1];
-      setRedoStack((r) => [...r, layout]);
-      onChangeLayout(prev);
-      return u.slice(0, -1);
-    });
-  }, [layout, onChangeLayout]);
+    if (undoStack.length === 0) return;
+    const prev = undoStack[undoStack.length - 1];
+    setUndoStack((u) => u.slice(0, -1));
+    setRedoStack((r) => [...r.slice(-29), layout]);
+    onChangeLayout(prev);
+  }, [layout, onChangeLayout, undoStack]);
 
   const handleRedo = useCallback(() => {
-    setRedoStack((r) => {
-      if (r.length === 0) return r;
-      const next = r[r.length - 1];
-      setUndoStack((u) => [...u, layout]);
-      onChangeLayout(next);
-      return r.slice(0, -1);
-    });
-  }, [layout, onChangeLayout]);
+    if (redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1];
+    setRedoStack((r) => r.slice(0, -1));
+    setUndoStack((u) => [...u.slice(-29), layout]);
+    onChangeLayout(next);
+  }, [layout, onChangeLayout, redoStack]);
 
   const didInitialFitRef = useRef(false);
+
+  useEffect(() => {
+    setUndoStack([]);
+    setRedoStack([]);
+    setSel(null);
+    setMultiSel([]);
+    setClipboard(null);
+    didInitialFitRef.current = false;
+  }, [showId]);
 
   const fitView = useCallback(() => {
     const vp = viewportRef.current;
@@ -569,6 +590,9 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         setMultiSel([
@@ -673,7 +697,9 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     origW?: number;
     origH?: number;
     items: Array<{ kind: 'card' | 'zone' | 'rack' | 'label'; id: string; origX: number; origY: number }>;
+    startLayout: ShowLayout;
     latestLayout: ShowLayout;
+    moved?: boolean;
   } | null>(null);
 
   const screenToWorld = useCallback(
@@ -727,8 +753,6 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       return { ...m, origX: l?.x ?? 0, origY: l?.y ?? 0 };
     });
 
-    setUndoStack((u) => [...u.slice(-29), layout]);
-    setRedoStack([]);
     dragRef.current = {
       type: 'items',
       startClientX: e.clientX,
@@ -736,7 +760,9 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       origPanX: pan.x,
       origPanY: pan.y,
       items,
+      startLayout: layout,
       latestLayout: layout,
+      moved: false,
     };
   };
 
@@ -759,6 +785,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
         latestPanX: pan.x,
         latestPanY: pan.y,
         items: [],
+        startLayout: layout,
         latestLayout: layout,
       };
       return;
@@ -775,6 +802,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       origPanX: pan.x,
       origPanY: pan.y,
       items: [],
+      startLayout: layout,
       latestLayout: layout,
     };
   };
@@ -835,6 +863,14 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
         const start = ctx.screenToWorld(d.startClientX, d.startClientY);
         setMarquee({ x1: start.x, y1: start.y, x2: cur.x, y2: cur.y });
         return;
+      }
+
+      if (!d.moved) {
+        if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
+        d.moved = true;
+        const snapshotBeforeDrag = d.startLayout;
+        setUndoStack((u) => [...u.slice(-29), snapshotBeforeDrag]);
+        setRedoStack([]);
       }
 
       const worldDx = dx / ctx.zoom;
@@ -901,6 +937,9 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     };
 
     const onMove = (e: MouseEvent) => {
+      if (!dragRef.current && !dragCtxRef.current.cableMode && !dragCtxRef.current.dragWiring) {
+        return;
+      }
       pendingMove = { clientX: e.clientX, clientY: e.clientY };
       if (rafId === null) {
         rafId = window.requestAnimationFrame(flushMove);
@@ -1372,22 +1411,18 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   }, [snapshot.devices]);
 
   const filteredEvents = useMemo(() => {
+    const q = logQuery.trim().toLowerCase();
     const rev = [...snapshot.events].reverse();
-    if (logFilter === 'problem') return rev.filter((e) => e.severity === 'problem');
-    if (logFilter === 'warn') return rev.filter((e) => e.severity === 'warn' || e.severity === 'problem');
-    if (!sidePrefs.logInfo) return rev.filter((e) => e.severity !== 'info');
-    return rev;
-  }, [logFilter, sidePrefs.logInfo, snapshot.events]);
-
-  const handleExportLog = async () => {
-    const text = snapshot.events
-      .map(
-        (ev) =>
-          `${new Date(ev.timestamp).toISOString()} [${ev.severity.toUpperCase()}] ${ev.message}`,
-      )
-      .join('\n');
-    await window.stageMonitor.exportLog(text);
-  };
+    return rev.filter((e) => {
+      if (logFilter === 'problem' && e.severity !== 'problem') return false;
+      if (logFilter === 'warn' && e.severity !== 'warn' && e.severity !== 'problem') return false;
+      if (logFilter === 'all' && !sidePrefs.logInfo && e.severity === 'info') return false;
+      if (q && !e.message.toLowerCase().includes(q) && !e.severity.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [logFilter, logQuery, sidePrefs.logInfo, snapshot.events]);
 
   // Top Connection Strip (ShowPath-style: Adapter + IP/Mask/Network/Devices + All Protocol Pills)
   const onlineCount = snapshot.devices.filter((d) => d.online && !d.danteOffline).length;
@@ -1429,9 +1464,9 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       const statusHint = hasErr
         ? pr.errors.join('; ')
         : isLive
-          ? `Active · ${pr.rate} pkt/s`
+          ? `Active · ${pr.rate} packets/s`
           : pr.total > 0
-            ? `${pr.total} pkt seen`
+            ? `${pr.total} packets seen`
             : 'Listening';
       return {
         key: pr.key,
@@ -1452,6 +1487,56 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     const artTc = snapshot.artTimecode.find((a) => a.age < 3000);
     if (artTc) return `ArtTC ${artTc.tc}`;
     return null;
+  }, [snapshot.artTimecode, snapshot.timecode]);
+
+  const tcHeaderState = useMemo((): {
+    state: 'live' | 'err' | 'seen' | 'idle';
+    label: string;
+    title: string;
+  } => {
+    const mtc = snapshot.timecode.mtc.find((m) => m.running && m.tc);
+    if (mtc) {
+      return {
+        state: mtc.jumpsRecent > 0 ? 'err' : 'live',
+        label: `MTC ${mtc.tc}`,
+        title: `${mtc.name}${mtc.fpsLabel ? ` · ${mtc.fpsLabel}` : ''} — Click to open Timecode Monitor`,
+      };
+    }
+    const ltc = snapshot.timecode.ltc;
+    if (ltc?.running && ltc.tc) {
+      return {
+        state: ltc.jumpsRecent > 0 ? 'err' : 'live',
+        label: `LTC ${ltc.tc}`,
+        title: `${ltc.deviceLabel}${ltc.fpsLabel ? ` · ${ltc.fpsLabel}` : ''} — Click to open Timecode Monitor`,
+      };
+    }
+    const artTc = snapshot.artTimecode.find((a) => a.age < 3000);
+    if (artTc) {
+      return {
+        state: 'live',
+        label: `ArtTC ${artTc.tc}`,
+        title: `Art-Net TC from ${artTc.src} (${artTc.fps} fps) — Click to open Timecode Monitor`,
+      };
+    }
+    if (ltc && ltc.listenSecs > 3) {
+      return {
+        state: 'err',
+        label: ltc.level > 0.01 ? 'LTC Unreadable' : 'LTC No audio',
+        title: `${ltc.deviceLabel} — Click to check LTC audio input`,
+      };
+    }
+    if (snapshot.timecode.mtc.some((m) => m.seen) || snapshot.artTimecode.length > 0 || ltc) {
+      return {
+        state: 'seen',
+        label: 'TC Stopped',
+        title: 'Timecode source configured or seen recently — Click to inspect',
+      };
+    }
+    return {
+      state: 'idle',
+      label: 'Timecode',
+      title: 'Click to monitor Art-Net TC / MTC or configure LTC audio input',
+    };
   }, [snapshot.artTimecode, snapshot.timecode]);
 
   const isMultiSelected = (kind: MultiItemRef['kind'], id: string) =>
@@ -1596,7 +1681,21 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                 Baseline: {layout.baseline.devices.length}
               </span>
             )}
-            {activeTcText && <span className="mono show-tc-pill">{activeTcText}</span>}
+            {activeTcText && (
+              <button
+                type="button"
+                className="mono show-tc-pill"
+                style={{ color: 'inherit', cursor: 'pointer' }}
+                onClick={onOpenTimecode}
+                title="Open Timecode Monitor and Inputs"
+              >
+                <LiveTimecodeText
+                  source={{ kind: 'primary' }}
+                  includePrefix
+                  fallback={activeTcText}
+                />
+              </button>
+            )}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button
@@ -1681,6 +1780,24 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                     )}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  className={`conn-proto-pill is-${tcHeaderState.state}`}
+                  title={tcHeaderState.title}
+                  onClick={onOpenTimecode}
+                >
+                  <Clock size={11} />
+                  {tcHeaderState.state === 'live' ? (
+                    <LiveTimecodeText
+                      source={{ kind: 'primary' }}
+                      includePrefix
+                      fallback={tcHeaderState.label}
+                      className="mono"
+                    />
+                  ) : (
+                    <span>{tcHeaderState.label}</span>
+                  )}
+                </button>
               </div>
             </div>
 
@@ -2043,7 +2160,6 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                         className="zone-resize"
                         onMouseDown={(e) => {
                           e.stopPropagation();
-                          setUndoStack((u) => [...u.slice(-29), layout]);
                           dragRef.current = {
                             type: 'zoneResize',
                             zoneId: z.id,
@@ -2054,7 +2170,9 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                             origW: z.w,
                             origH: z.h,
                             items: [],
+                            startLayout: layout,
                             latestLayout: layout,
+                            moved: false,
                           };
                         }}
                       />
@@ -2468,7 +2586,30 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
 
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
                       <span className={`map-card-status status-${c.statusSeverity}`}>
-                        {c.statusText}
+                        {c.id.startsWith('arttc:') && c.statusSeverity === 'ok' ? (
+                          <LiveTimecodeText
+                            source={{ kind: 'arttc', src: c.id.slice(6) }}
+                            includeFps
+                            fallback={c.statusText}
+                            className="mono"
+                          />
+                        ) : c.id.startsWith('midi:') && c.statusSeverity !== 'info' ? (
+                          <LiveTimecodeText
+                            source={{ kind: 'mtc', name: c.id.slice(5) }}
+                            includeFps
+                            fallback={c.statusText}
+                            className="mono"
+                          />
+                        ) : c.id === 'ltc:audio' && snapshot.timecode.ltc?.running ? (
+                          <LiveTimecodeText
+                            source={{ kind: 'ltc' }}
+                            includeFps
+                            fallback={c.statusText}
+                            className="mono"
+                          />
+                        ) : (
+                          c.statusText
+                        )}
                       </span>
                       {c.subnetText && (
                         <span className="badge badge-warn" style={{ fontSize: 9, padding: '1px 5px' }}>
@@ -2638,6 +2779,8 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
             onUpdateLabel={onUpdateLabel}
             onOpenWebUi={onOpenWebUi}
             onRemovePlannedDevice={handleRemovePlannedDevice}
+            onInspectDmx={onInspectDmx}
+            onOpenTimecode={onOpenTimecode}
           />
         ) : (
           sideOpen && (
@@ -2649,11 +2792,17 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
               onChangeSideTab={setSideTab}
               logFilter={logFilter}
               onChangeLogFilter={setLogFilter}
+              logQuery={logQuery}
+              onChangeLogQuery={setLogQuery}
               gearOpen={gearOpen}
               onToggleGear={() => setGearOpen((o) => !o)}
               sidePrefs={sidePrefs}
               onUpdateSidePref={updateSidePref}
-              onExportLog={() => void handleExportLog()}
+              onInspectDmx={onInspectDmx}
+              onOpenTimecode={onOpenTimecode}
+              onCopyLog={onCopyLog}
+              onExportLog={onExportLog}
+              onClearLog={onClearLog}
             />
           )
         )}

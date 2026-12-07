@@ -45,7 +45,7 @@ function formatProtocolStatus(pr: MonitorSnapshot['protocols'][number]): string 
     return `ACTIVE (${pr.rate}/s)`;
   }
   if (pr.total > 0) {
-    return `SEEN (${pr.total} pkt)`;
+    return `SEEN (${pr.total} packets)`;
   }
   return 'LISTENING';
 }

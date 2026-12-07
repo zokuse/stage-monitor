@@ -10,6 +10,8 @@ import type {
   CitpPeer,
   DiscoveredDevice,
   DiscoveredSwitch,
+  DmxFrame,
+  DmxSubscription,
   EngineEvent,
   KinetFlow,
   MonitorSnapshot,
@@ -44,6 +46,8 @@ import {
   artNetOpCode,
   buildArtIpProgQuery,
   buildArtPoll,
+  extractArtNetDmxChannels,
+  extractSacnDmxChannels,
   parseArtNet,
   parseCitp,
   parseKinet,
@@ -154,7 +158,7 @@ export class NetworkMonitor extends EventEmitter {
   private stats = new Map<string, InternalStat>();
 
   private artnetFlows = new Map<string, InternalArtNetFlow>();
-  private artTimecode = new Map<string, { src: string; tc: string; fps: string; last: number }>();
+  private artTimecode = new Map<string, { src: string; tc: string; fps: string; last: number; stopped: boolean }>();
   private sacnFlows = new Map<string, InternalSacnFlow>();
   private sacnDiscovery = new Map<string, { ip: string; cid: string; name: string; universes: number[]; t: number }>();
   private oscFlows = new Map<string, InternalOscFlow>();
@@ -175,6 +179,14 @@ export class NetworkMonitor extends EventEmitter {
   private namesBusy = false;
   private adapterOffline = false;
   private eventSeq = 0;
+
+  private dmxSub: DmxSubscription | null = null;
+  private dmxLatestFrame: DmxFrame | null = null;
+  private dmxLastEmittedChannels: Uint8Array | null = null;
+  private dmxLastEmitAt = 0;
+  private dmxDirty = false;
+  private dmxEmitTimer: NodeJS.Timeout | null = null;
+  private dmxEmittedOnce = false;
 
   private timecode: TimecodeSnapshot = {
     mtc: [],
@@ -202,15 +214,31 @@ export class NetworkMonitor extends EventEmitter {
     return this.showMode;
   }
 
+  private timecodeStructuralKey(tc: TimecodeSnapshot): string {
+    const mtc = tc.mtc.map(
+      (m) => `${m.name}|${m.seen ? 1 : 0}|${m.running ? 1 : 0}|${m.fps ?? ''}|${m.jumpsRecent}`,
+    );
+    const l = tc.ltc;
+    const ltcKey = l
+      ? `${l.enabled ? 1 : 0}|${l.deviceId}|${l.channel}|${l.running ? 1 : 0}|${l.fps ?? ''}|${l.df ? 1 : 0}|${l.jumpsRecent}|${l.level > 0.01 ? 1 : 0}|${l.listenSecs > 3 ? 1 : 0}`
+      : 'none';
+    return `${tc.midiError ?? ''};${tc.midiInputs.join(',')};${mtc.join(',')};${ltcKey}`;
+  }
+
   public setTimecodeState(tc: TimecodeSnapshot): void {
+    const prevKey = this.timecodeStructuralKey(this.timecode);
+    const nextKey = this.timecodeStructuralKey(tc);
     this.timecode = tc;
+    if (this.running && prevKey !== nextKey) {
+      this.emitSnapshot();
+    }
   }
 
   public setSwitches(list: SwitchTarget[]): void {
     this.switchWatch.setTargets(list);
   }
 
-  public log(severity: EngineEvent['severity'], message: string): void {
+  public log(severity: EngineEvent['severity'], message: string, emitNow = false): void {
     const entry: EngineEvent = {
       id: `ev-${Date.now()}-${++this.eventSeq}`,
       timestamp: Date.now(),
@@ -220,6 +248,84 @@ export class NetworkMonitor extends EventEmitter {
     this.events.push(entry);
     if (this.events.length > 500) {
       this.events.shift();
+    }
+    if (emitNow) {
+      this.emitSnapshot();
+    }
+  }
+
+  public clearEvents(): void {
+    this.events = [];
+    this.emitSnapshot();
+  }
+
+  private emitDmxFrameNow(frame: DmxFrame): void {
+    const ch = frame.channels;
+    if (!this.dmxLastEmittedChannels) {
+      this.dmxLastEmittedChannels = new Uint8Array(512);
+    }
+    for (let i = 0; i < 512; i++) {
+      this.dmxLastEmittedChannels[i] = ch[i] || 0;
+    }
+    this.dmxLastEmitAt = Date.now();
+    this.dmxDirty = false;
+    this.emit('dmxFrame', frame);
+  }
+
+  private pushDmxTap(frame: DmxFrame): void {
+    this.dmxLatestFrame = frame;
+    if (!this.dmxEmittedOnce) {
+      this.dmxEmittedOnce = true;
+      this.emitDmxFrameNow(frame);
+    } else {
+      this.dmxDirty = true;
+    }
+  }
+
+  public subscribeDmx(sub: DmxSubscription): void {
+    this.dmxSub = { ...sub };
+    this.dmxLatestFrame = null;
+    this.dmxLastEmittedChannels = null;
+    this.dmxLastEmitAt = 0;
+    this.dmxDirty = false;
+    this.dmxEmittedOnce = false;
+    if (sub.protocol === 'sacn' && this.running) {
+      this.joinSacnUniverse(sub.universe);
+    }
+    if (!this.dmxEmitTimer) {
+      this.dmxEmitTimer = setInterval(() => {
+        if (!this.dmxDirty || !this.dmxLatestFrame) return;
+        const frame = this.dmxLatestFrame;
+        const prev = this.dmxLastEmittedChannels;
+        let changed = !prev;
+        if (prev) {
+          const ch = frame.channels;
+          for (let i = 0; i < 512; i++) {
+            if (prev[i] !== (ch[i] || 0)) {
+              changed = true;
+              break;
+            }
+          }
+        }
+        if (!changed && Date.now() - this.dmxLastEmitAt < 500) {
+          this.dmxDirty = false;
+          return;
+        }
+        this.emitDmxFrameNow(frame);
+      }, 50);
+    }
+  }
+
+  public unsubscribeDmx(): void {
+    this.dmxSub = null;
+    this.dmxLatestFrame = null;
+    this.dmxLastEmittedChannels = null;
+    this.dmxLastEmitAt = 0;
+    this.dmxDirty = false;
+    this.dmxEmittedOnce = false;
+    if (this.dmxEmitTimer) {
+      clearInterval(this.dmxEmitTimer);
+      this.dmxEmitTimer = null;
     }
   }
 
@@ -249,6 +355,7 @@ export class NetworkMonitor extends EventEmitter {
     this.prevSacnCounts.clear();
     this.prevOscCounts.clear();
     this.adapterOffline = false;
+    this.unsubscribeDmx();
   }
 
   public async start(
@@ -355,6 +462,7 @@ export class NetworkMonitor extends EventEmitter {
       this.mdns = null;
     }
     this.switchWatch.stop();
+    this.unsubscribeDmx();
   }
 
   public cancelCheck(): void {
@@ -1353,11 +1461,21 @@ export class NetworkMonitor extends EventEmitter {
       const fps = ['24', '25', '29.97 drop', '30'][parsed.tcType] || '30';
       const pad = (n: number) => String(n).padStart(2, '0');
       const tc = `${pad(parsed.hours)}:${pad(parsed.minutes)}:${pad(parsed.seconds)}:${pad(parsed.frames)}`;
-      if (!this.artTimecode.has(rinfo.address)) {
-        this.log('info', `Art-Net timecode ${fps} fps from ${rinfo.address}`);
+      const dev = this.upsertDevice(rinfo.address);
+      dev.seenBy.artTc = true;
+      const prev = this.artTimecode.get(dev.ip);
+      const isNew = !prev;
+      const wasStopped = Boolean(prev?.stopped);
+      if (isNew) {
+        this.log('info', `Art-Net timecode ${fps} fps from ${dev.ip}`);
+      } else if (wasStopped) {
+        this.log('ok', `Art-Net timecode from ${dev.ip} resumed`);
       }
-      this.artTimecode.set(rinfo.address, { src: rinfo.address, tc, fps, last: Date.now() });
-      this.upsertDevice(rinfo.address).seenBy.artTc = true;
+      this.artTimecode.set(dev.ip, { src: dev.ip, tc, fps, last: Date.now(), stopped: false });
+      this.emit('artTimecode', { src: dev.ip, tc, fps, age: 0 } as ArtTimecodeInfo);
+      if (isNew || wasStopped) {
+        this.emitSnapshot();
+      }
       return;
     }
 
@@ -1411,6 +1529,26 @@ export class NetworkMonitor extends EventEmitter {
       flow.total++;
       flow.lastSeen = Date.now();
       this.upsertDevice(rinfo.address).seenBy.artnetDmx = true;
+
+      if (
+        this.dmxSub &&
+        this.dmxSub.protocol === 'artnet' &&
+        this.dmxSub.universe === parsed.universe &&
+        (!this.dmxSub.src || this.dmxSub.src === rinfo.address)
+      ) {
+        const channels = extractArtNetDmxChannels(msg);
+        if (channels) {
+          this.pushDmxTap({
+            protocol: 'artnet',
+            universe: parsed.universe,
+            src: rinfo.address,
+            sequence: parsed.sequence,
+            rate: flow.rate,
+            channels,
+            timestamp: flow.lastSeen,
+          });
+        }
+      }
       return;
     }
 
@@ -1530,6 +1668,28 @@ export class NetworkMonitor extends EventEmitter {
     const d = this.upsertDevice(rinfo.address);
     d.seenBy.sacn = true;
     d.sacnName = parsed.sourceName;
+
+    if (
+      this.dmxSub &&
+      this.dmxSub.protocol === 'sacn' &&
+      this.dmxSub.universe === parsed.universe &&
+      (!this.dmxSub.src || this.dmxSub.src === rinfo.address)
+    ) {
+      const channels = extractSacnDmxChannels(msg);
+      if (channels) {
+        this.pushDmxTap({
+          protocol: 'sacn',
+          universe: parsed.universe,
+          src: rinfo.address,
+          sourceName: parsed.sourceName,
+          priority: parsed.priority,
+          sequence: parsed.sequence,
+          rate: flow.rate,
+          channels,
+          timestamp: flow.lastSeen,
+        });
+      }
+    }
   }
 
   private queryMdns(): void {
@@ -1715,6 +1875,15 @@ export class NetworkMonitor extends EventEmitter {
       }
     }
 
+    for (const a of this.artTimecode.values()) {
+      const stopped = now - a.last >= STOP_AFTER_MS;
+      if (stopped && !a.stopped) {
+        a.stopped = true;
+        dirty = true;
+        this.log('warn', `Art-Net timecode from ${a.src} stopped`);
+      }
+    }
+
     for (const d of this.devices.values()) {
       if (d.artnetLastReply && now - d.artnetLastReply > OFFLINE_AFTER_MS && d.online) {
         d.online = false;
@@ -1738,6 +1907,7 @@ export class NetworkMonitor extends EventEmitter {
       Array.from(this.sacnFlows.values()).some((f) => f.active) ||
       Array.from(this.oscFlows.values()).some((f) => f.active) ||
       Array.from(this.ptpClocks.values()).some((c) => !c.stopped) ||
+      Array.from(this.artTimecode.values()).some((a) => !a.stopped) ||
       this.timecode.mtc.some((m) => m.running) ||
       Boolean(this.timecode.ltc?.running);
 

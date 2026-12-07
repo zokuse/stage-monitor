@@ -1,6 +1,12 @@
-import React from 'react';
-import { Download, Settings } from 'lucide-react';
-import type { DiagnosticFinding, EngineEvent, MonitorSnapshot } from '../../shared/types';
+import React, { useEffect, useState } from 'react';
+import { Clock, Copy, Download, Search, Settings, Trash2, X } from 'lucide-react';
+import type {
+  DiagnosticFinding,
+  DmxSubscription,
+  EngineEvent,
+  MonitorSnapshot,
+} from '../../shared/types';
+import { LiveTimecodeText } from '../components/LiveTimecodeText';
 
 export type SideTab = 'alerts' | 'traffic' | 'log';
 export type LogFilter = 'all' | 'warn' | 'problem';
@@ -22,11 +28,17 @@ interface MapSidePanelProps {
   onChangeSideTab: (tab: SideTab) => void;
   logFilter: LogFilter;
   onChangeLogFilter: (filter: LogFilter) => void;
+  logQuery: string;
+  onChangeLogQuery: (q: string) => void;
   gearOpen: boolean;
   onToggleGear: () => void;
   sidePrefs: SidePrefs;
   onUpdateSidePref: <K extends keyof SidePrefs>(key: K, val: SidePrefs[K]) => void;
-  onExportLog: () => void;
+  onInspectDmx: (sub: DmxSubscription) => void;
+  onOpenTimecode?: () => void;
+  onCopyLog: () => void;
+  onExportLog: (format: 'txt' | 'csv') => void;
+  onClearLog: () => void;
 }
 
 export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
@@ -37,12 +49,29 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
   onChangeSideTab,
   logFilter,
   onChangeLogFilter,
+  logQuery,
+  onChangeLogQuery,
   gearOpen,
   onToggleGear,
   sidePrefs,
   onUpdateSidePref,
+  onInspectDmx,
+  onOpenTimecode,
+  onCopyLog,
   onExportLog,
+  onClearLog,
 }) => {
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  useEffect(() => {
+    if (!confirmClear) return undefined;
+    const t = window.setTimeout(() => setConfirmClear(false), 3000);
+    return () => window.clearTimeout(t);
+  }, [confirmClear]);
+
+  const artSorted = [...snapshot.artnetFlows].sort((a, b) => a.universe - b.universe);
+  const sacnSorted = [...snapshot.sacnFlows].sort((a, b) => a.universe - b.universe);
+
   return (
     <aside className="map-side">
       <div className="side-tabs">
@@ -185,7 +214,7 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
                         {hasErr
                           ? 'Error'
                           : isLive
-                            ? `${pr.rate} pkt/s`
+                            ? `${pr.rate}/s`
                             : pr.total > 0
                               ? 'Quiet'
                               : 'Idle'}
@@ -201,30 +230,68 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
                 );
               })}
 
-            {sidePrefs.trafficUniverses &&
-              (snapshot.artnetFlows.length > 0 || snapshot.sacnFlows.length > 0) && (
-                <div className="panel-card" style={{ padding: 10 }}>
+            {sidePrefs.trafficUniverses && (artSorted.length > 0 || sacnSorted.length > 0) && (
+              <div className="panel-card" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                   <strong style={{ fontSize: 12 }}>Active Universes</strong>
-                  <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                    {snapshot.artnetFlows.map((f) => (
-                      <span
-                        key={`a-${f.src}-${f.universe}`}
-                        className={`badge ${f.active ? 'badge-ok' : 'badge-neutral'}`}
-                      >
-                        Art U{f.universe} ({f.rate}Hz)
-                      </span>
-                    ))}
-                    {snapshot.sacnFlows.map((f) => (
-                      <span
-                        key={`s-${f.cid}-${f.universe}`}
-                        className={`badge ${f.active ? 'badge-info' : 'badge-neutral'}`}
-                      >
-                        sACN U{f.universe} ({f.rate}Hz)
-                      </span>
-                    ))}
-                  </div>
+                  <span style={{ fontSize: 10.5, color: 'var(--text-dim)' }}>Click for DMX</span>
                 </div>
-              )}
+
+                {artSorted.length > 0 && (
+                  <div className="uni-group">
+                    <div className="uni-group-head">
+                      <span>Art-Net</span>
+                      <span className="mono">{artSorted.length}</span>
+                    </div>
+                    <div className="uni-grid">
+                      {artSorted.map((f) => (
+                        <button
+                          key={`a-${f.src}-${f.universe}`}
+                          type="button"
+                          className={`uni-tile is-artnet ${f.active ? '' : 'is-stopped'}`}
+                          title={`Art-Net Universe ${f.universe} from ${f.src} (${f.active ? `${f.rate} Hz` : 'Stopped'}) — Click to inspect live DMX`}
+                          onClick={() =>
+                            onInspectDmx({ protocol: 'artnet', universe: f.universe, src: f.src })
+                          }
+                        >
+                          <span className="uni-tile-u mono">U{f.universe}</span>
+                          <span className="uni-tile-hz mono">
+                            {f.active ? `${f.rate} Hz` : 'Off'}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {sacnSorted.length > 0 && (
+                  <div className="uni-group">
+                    <div className="uni-group-head">
+                      <span>sACN</span>
+                      <span className="mono">{sacnSorted.length}</span>
+                    </div>
+                    <div className="uni-grid">
+                      {sacnSorted.map((f) => (
+                        <button
+                          key={`s-${f.cid}-${f.universe}`}
+                          type="button"
+                          className={`uni-tile is-sacn ${f.active ? '' : 'is-stopped'}`}
+                          title={`sACN Universe ${f.universe} from ${f.name || f.src} (${f.active ? `${f.rate} Hz` : 'Stopped'}) — Click to inspect live DMX`}
+                          onClick={() =>
+                            onInspectDmx({ protocol: 'sacn', universe: f.universe, src: f.src })
+                          }
+                        >
+                          <span className="uni-tile-u mono">U{f.universe}</span>
+                          <span className="uni-tile-hz mono">
+                            {f.active ? `${f.rate} Hz` : 'Off'}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {snapshot.sapStreams.length > 0 && (
               <div className="panel-card" style={{ padding: 10 }}>
@@ -236,54 +303,221 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
                 ))}
               </div>
             )}
+
+            <div className="panel-card" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <strong style={{ fontSize: 12 }}>Timecode</strong>
+                {onOpenTimecode && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={onOpenTimecode}
+                    title="Open Timecode Monitor and LTC/MTC Input Settings"
+                  >
+                    <Clock size={11} /> Inputs
+                  </button>
+                )}
+              </div>
+
+              {snapshot.artTimecode.map((a) => {
+                const live = a.age < 3000;
+                return (
+                  <div key={`arttc-${a.src}`} className="tc-row" style={{ fontSize: 11.5 }}>
+                    <span className="mono">
+                      ArtTC {a.src}
+                    </span>
+                    <span className="mono" style={{ color: live ? 'var(--ok)' : 'var(--text-dim)' }}>
+                      {live ? (
+                        <LiveTimecodeText
+                          source={{ kind: 'arttc', src: a.src }}
+                          fallback={a.tc}
+                        />
+                      ) : (
+                        a.tc
+                      )}{' '}
+                      · {a.fps}
+                    </span>
+                  </div>
+                );
+              })}
+
+              {snapshot.timecode.mtc
+                .filter((m) => m.seen)
+                .map((m) => (
+                  <div key={`mtc-${m.name}`} className="tc-row" style={{ fontSize: 11.5 }}>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      MTC {m.name}
+                    </span>
+                    <span className="mono" style={{ color: m.running ? 'var(--ok)' : 'var(--text-dim)' }}>
+                      {m.running ? (
+                        <LiveTimecodeText
+                          source={{ kind: 'mtc', name: m.name }}
+                          fallback={m.tc || 'Stopped'}
+                        />
+                      ) : (
+                        m.tc || 'Stopped'
+                      )}{' '}
+                      {m.fpsLabel ? `· ${m.fpsLabel}` : ''}
+                    </span>
+                  </div>
+                ))}
+
+              {snapshot.timecode.ltc && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div className="tc-row" style={{ fontSize: 11.5 }}>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      LTC {snapshot.timecode.ltc.deviceLabel}
+                    </span>
+                    <span
+                      className="mono"
+                      style={{
+                        color: snapshot.timecode.ltc.running
+                          ? 'var(--ok)'
+                          : snapshot.timecode.ltc.level > 0.01
+                            ? 'var(--warn)'
+                            : 'var(--text-dim)',
+                      }}
+                    >
+                      {snapshot.timecode.ltc.running ? (
+                        <LiveTimecodeText
+                          source={{ kind: 'ltc' }}
+                          includeFps
+                          fallback={`${snapshot.timecode.ltc.tc || ''} · ${snapshot.timecode.ltc.fpsLabel || ''}`}
+                        />
+                      ) : snapshot.timecode.ltc.level > 0.01 ? (
+                        'Unreadable'
+                      ) : (
+                        'No audio'
+                      )}
+                    </span>
+                  </div>
+                  <div className="tc-meter-track">
+                    <div
+                      className="tc-meter-fill"
+                      style={{ width: `${Math.min(100, Math.round(snapshot.timecode.ltc.level * 220))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {snapshot.artTimecode.length === 0 &&
+                !snapshot.timecode.mtc.some((m) => m.seen) &&
+                !snapshot.timecode.ltc && (
+                  <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>
+                    MIDI: {snapshot.timecode.midiInputs.length} input(s) · LTC: Off · Art-Net TC: Listening
+                  </div>
+                )}
+            </div>
           </div>
         )}
 
         {sideTab === 'log' && (
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, gap: 6 }}>
-              <div className="filter-pills">
-                <button
-                  type="button"
-                  className={`pill-btn ${logFilter === 'all' ? 'active' : ''}`}
-                  onClick={() => onChangeLogFilter('all')}
-                >
-                  All
-                </button>
-                <button
-                  type="button"
-                  className={`pill-btn ${logFilter === 'warn' ? 'active' : ''}`}
-                  onClick={() => onChangeLogFilter('warn')}
-                >
-                  Warn+
-                </button>
-                <button
-                  type="button"
-                  className={`pill-btn ${logFilter === 'problem' ? 'active' : ''}`}
-                  onClick={() => onChangeLogFilter('problem')}
-                >
-                  Problems
-                </button>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="filter-pills">
+              <button
+                type="button"
+                className={`pill-btn ${logFilter === 'all' ? 'active' : ''}`}
+                onClick={() => onChangeLogFilter('all')}
+              >
+                All
+              </button>
+              <button
+                type="button"
+                className={`pill-btn ${logFilter === 'warn' ? 'active' : ''}`}
+                onClick={() => onChangeLogFilter('warn')}
+              >
+                Warn+
+              </button>
+              <button
+                type="button"
+                className={`pill-btn ${logFilter === 'problem' ? 'active' : ''}`}
+                onClick={() => onChangeLogFilter('problem')}
+              >
+                Problems
+              </button>
+            </div>
+
+            <div className="log-tools">
+              <div className="log-search-wrap">
+                <Search size={12} color="var(--text-dim)" />
+                <input
+                  type="text"
+                  className="input log-search-input"
+                  placeholder="Filter events or IP..."
+                  value={logQuery}
+                  onChange={(e) => onChangeLogQuery(e.target.value)}
+                />
+                {logQuery && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ padding: '1px 4px' }}
+                    onClick={() => onChangeLogQuery('')}
+                    aria-label="Clear search"
+                  >
+                    <X size={11} />
+                  </button>
+                )}
               </div>
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
-                onClick={onExportLog}
-                title="Export event log as TXT"
+                disabled={snapshot.events.length === 0}
+                onClick={onCopyLog}
+                title="Copy event log to clipboard"
               >
-                <Download size={12} /> Export
+                <Copy size={12} />
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={snapshot.events.length === 0}
+                onClick={() => onExportLog('txt')}
+                title="Save event log as TXT"
+              >
+                <Download size={12} /> TXT
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={snapshot.events.length === 0}
+                onClick={() => onExportLog('csv')}
+                title="Save event log as CSV"
+              >
+                <Download size={12} /> CSV
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${confirmClear ? 'btn-danger' : 'btn-ghost'}`}
+                disabled={snapshot.events.length === 0}
+                onClick={() => {
+                  if (confirmClear) {
+                    setConfirmClear(false);
+                    onClearLog();
+                  } else {
+                    setConfirmClear(true);
+                  }
+                }}
+                title="Clear event history"
+              >
+                <Trash2 size={12} />
+                {confirmClear ? 'Confirm?' : ''}
               </button>
             </div>
 
             <ul className="event-list" style={{ maxHeight: 'none' }}>
-              {filteredEvents.slice(0, 150).map((ev) => (
-                <li key={ev.id} className={`event-item sev-${ev.severity}`}>
-                  <span className="event-time">
-                    {new Date(ev.timestamp).toLocaleTimeString()}
-                  </span>
-                  <span>{ev.message}</span>
-                </li>
-              ))}
+              {filteredEvents.length === 0 ? (
+                <li style={{ color: 'var(--text-dim)', fontSize: 12 }}>No matching events yet.</li>
+              ) : (
+                filteredEvents.slice(0, 150).map((ev) => (
+                  <li key={ev.id} className={`event-item sev-${ev.severity}`}>
+                    <span className="event-time">
+                      {new Date(ev.timestamp).toLocaleTimeString()}
+                    </span>
+                    <span>{ev.message}</span>
+                  </li>
+                ))
+              )}
             </ul>
           </div>
         )}

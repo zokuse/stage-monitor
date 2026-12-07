@@ -23,6 +23,7 @@ interface SetupViewProps {
   selectedLtcDevice: string;
   selectedLtcChannel: number;
   onChangeLtc: (deviceId: string, channel: number) => void;
+  onRefreshAudioInputs?: () => void;
   autoStart: boolean;
   onToggleAutoStart: (enabled: boolean) => void;
 }
@@ -40,6 +41,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
   selectedLtcDevice,
   selectedLtcChannel,
   onChangeLtc,
+  onRefreshAudioInputs,
   autoStart,
   onToggleAutoStart,
 }) => {
@@ -266,6 +268,17 @@ export const SetupView: React.FC<SetupViewProps> = ({
                     <option value={0}>Ch 1</option>
                     <option value={1}>Ch 2</option>
                   </select>
+                  {onRefreshAudioInputs && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      onClick={onRefreshAudioInputs}
+                      title="Refresh audio devices and unlock device labels"
+                      aria-label="Refresh LTC audio inputs"
+                    >
+                      <RefreshCw size={13} />
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

@@ -224,6 +224,19 @@ export function parseArtNet(buf: Buffer): ParsedArtNet | null {
   return { type: 'other', op };
 }
 
+/** Extract up to 512 DMX512 channel values from an ArtDMX packet into a 512-byte buffer. */
+export function extractArtNetDmxChannels(buf: Buffer): Uint8Array | null {
+  if (artNetOpCode(buf) !== 0x5000 || buf.length < 18) return null;
+  const declaredLen = buf.readUInt16BE(16);
+  const available = buf.length - 18;
+  const count = Math.min(512, declaredLen > 0 ? declaredLen : available, available);
+  const out = new Uint8Array(512);
+  if (count > 0) {
+    buf.copy(out, 0, 18, 18 + count);
+  }
+  return out;
+}
+
 // ---------- sACN (E1.31) ----------
 
 export function sacnMulticastGroup(universe: number): string {
@@ -283,6 +296,27 @@ export function parseSacn(buf: Buffer): ParsedSacn | null {
   }
 
   return { type: 'other', cid };
+}
+
+/** Extract up to 512 DMX512 channel values (start code 0) from an sACN E1.31 data packet. */
+export function extractSacnDmxChannels(buf: Buffer): Uint8Array | null {
+  if (
+    buf.length < 126 ||
+    !buf.subarray(4, 16).equals(SACN_ACN_ID) ||
+    buf.readUInt32BE(18) !== 0x00000004 ||
+    buf[125] !== 0
+  ) {
+    return null;
+  }
+  const propCount = buf.readUInt16BE(123);
+  const available = buf.length - 126;
+  const dmxCount = propCount > 0 ? propCount - 1 : available;
+  const count = Math.min(512, dmxCount, available);
+  const out = new Uint8Array(512);
+  if (count > 0) {
+    buf.copy(out, 0, 126, 126 + count);
+  }
+  return out;
 }
 
 // ---------- OSC ----------

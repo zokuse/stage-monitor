@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Minimize2, PinOff, Radio, RefreshCw } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Copy, Download, Minimize2, PinOff, Radio, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import type { MonitorSnapshot } from '../../shared/types';
 import { DeviceTable } from '../components/DeviceTable';
 
@@ -9,6 +9,9 @@ interface LiveViewProps {
   onToggleWatch: (ip: string, watched: boolean) => void;
   onUpdateLabel: (ip: string, label: string) => void;
   onOpenWebUi: (ip: string) => void;
+  onCopyLog: () => void;
+  onExportLog: (format: 'txt' | 'csv') => void;
+  onClearLog: () => void;
   onExitShowMode: () => void;
 }
 
@@ -20,10 +23,21 @@ export const LiveView: React.FC<LiveViewProps> = ({
   onToggleWatch,
   onUpdateLabel,
   onOpenWebUi,
+  onCopyLog,
+  onExportLog,
+  onClearLog,
   onExitShowMode,
 }) => {
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
+  const [logQuery, setLogQuery] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
   const [showAllListeners, setShowAllListeners] = useState(false);
+
+  useEffect(() => {
+    if (!confirmClear) return undefined;
+    const t = window.setTimeout(() => setConfirmClear(false), 3000);
+    return () => window.clearTimeout(t);
+  }, [confirmClear]);
 
   const watchedDevices = useMemo(
     () => snapshot.devices.filter((d) => d.watched),
@@ -31,15 +45,17 @@ export const LiveView: React.FC<LiveViewProps> = ({
   );
 
   const filteredEvents = useMemo(() => {
+    const q = logQuery.trim().toLowerCase();
     const reversed = [...snapshot.events].reverse();
-    if (logFilter === 'problem') {
-      return reversed.filter((e) => e.severity === 'problem');
-    }
-    if (logFilter === 'warn') {
-      return reversed.filter((e) => e.severity === 'warn' || e.severity === 'problem');
-    }
-    return reversed;
-  }, [snapshot.events, logFilter]);
+    return reversed.filter((e) => {
+      if (logFilter === 'problem' && e.severity !== 'problem') return false;
+      if (logFilter === 'warn' && e.severity !== 'warn' && e.severity !== 'problem') return false;
+      if (q && !e.message.toLowerCase().includes(q) && !e.severity.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [logFilter, logQuery, snapshot.events]);
 
   const listenerRows = useMemo(() => {
     return snapshot.protocols.map((pr) => {
@@ -69,7 +85,7 @@ export const LiveView: React.FC<LiveViewProps> = ({
         return {
           key: pr.key,
           where: pr.where,
-          detail: `${pr.total} pkt seen (${pr.where})`,
+          detail: `${pr.total} packets seen (${pr.where})`,
           statusText: 'SEEN',
           badgeClass: 'badge-info',
           isRelevant: true,
@@ -236,6 +252,74 @@ export const LiveView: React.FC<LiveViewProps> = ({
                   Problems
                 </button>
               </div>
+            </div>
+
+            <div className="log-tools" style={{ marginBottom: 10 }}>
+              <div className="log-search-wrap">
+                <Search size={12} color="var(--text-dim)" />
+                <input
+                  type="text"
+                  className="input log-search-input"
+                  placeholder="Filter events or IP..."
+                  value={logQuery}
+                  onChange={(e) => setLogQuery(e.target.value)}
+                />
+                {logQuery && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ padding: '1px 4px' }}
+                    onClick={() => setLogQuery('')}
+                    aria-label="Clear search"
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={snapshot.events.length === 0}
+                onClick={onCopyLog}
+                title="Copy event log"
+              >
+                <Copy size={12} />
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={snapshot.events.length === 0}
+                onClick={() => onExportLog('txt')}
+                title="Export TXT"
+              >
+                <Download size={12} /> TXT
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={snapshot.events.length === 0}
+                onClick={() => onExportLog('csv')}
+                title="Export CSV"
+              >
+                <Download size={12} /> CSV
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${confirmClear ? 'btn-danger' : 'btn-ghost'}`}
+                disabled={snapshot.events.length === 0}
+                onClick={() => {
+                  if (confirmClear) {
+                    setConfirmClear(false);
+                    onClearLog();
+                  } else {
+                    setConfirmClear(true);
+                  }
+                }}
+                title="Clear event history"
+              >
+                <Trash2 size={12} />
+                {confirmClear ? 'Confirm?' : ''}
+              </button>
             </div>
 
             <ul className="event-list">
