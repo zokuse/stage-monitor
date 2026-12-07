@@ -6,29 +6,36 @@ All notable changes to **StageMonitor** from `v1.0.1` to `v1.0.5` are documented
 
 ## [v1.0.5]
 
-Live DMX Viewer, complete Timecode monitoring (Art-Net TC, MTC, LTC) inside the Signal Map, an upgraded Traffic panel and Event Log, and backend stability hardening.
+Added a real-time 512-channel Live DMX Viewer, frame-accurate Timecode monitoring (Art-Net TC, MTC, LTC) inside Signal Map, upgraded Traffic and Event Log tools, and backend stability hardening.
 
-### New Features
-- **Live DMX Channel Viewer**: Click any Art-Net or sACN universe (Traffic panel, Device Drawer, or Health view) to open a full 512-channel 32×16 grid with live levels, `Active only` filter, `Freeze`, channel search, and a click-to-pin Channel History scope. Rendered on a cached two-layer canvas for smooth, lag-free updates.
-- **Timecode Monitor & Inputs**: New modal (opened from the Signal Map header **Timecode** pill, Traffic panel, or Device Drawer) with a large live readout, frame-rate mismatch warning, LTC audio device/channel picker with refresh and dBFS level meter, MTC port/stream list, and Art-Net TC sources.
-- **Art-Net Timecode Map Nodes**: Each Art-Net TC source now appears as a dedicated virtual Timecode node on the Signal Map (alongside MTC and LTC nodes), auto-linked to its sender device.
-- **Frame-Accurate Timecode Display**: Timecode digits tick every frame without skipping, via per-frame Art-Net TC streaming, MTC quarter-frame interpolation (including 29.97 drop-frame rules), and direct-DOM updates with zero React re-render overhead.
-- **MTC Full-Frame Support**: Decodes MTC Full-Frame SysEx locate messages in addition to quarter-frames.
+### FOH Features
+- **Live DMX Channel Viewer**: Inspect any active Art-Net or sACN universe from the Traffic panel, `DeviceDrawer`, or `Health` view in a full 512-channel `32×16` beveled grid with live LED level bars, `Active only` filter, `Freeze`, channel/range search, hover tooltip, and a click-to-pin Channel History scope.
+- **Timecode Monitor & Inputs Modal**: Open directly from the Signal Map header **Timecode** pill, Traffic panel, or `DeviceDrawer` to monitor live `HH:MM:SS:FF` readouts, detect multi-FPS frame-rate mismatches, configure LTC audio input/channel (`Ch 1` / `Ch 2`) with a refresh button and live dBFS level meter, and inspect MTC ports and Art-Net TC sources.
+- **Dedicated Art-Net Timecode Map Nodes**: Each Art-Net TC (`OpCode 0x9700`) source now appears as a virtual `Art-Net TC` node (`arttc:<src>`) in the `timecode` department on Signal Map, auto-linked to its sender device alongside MTC and LTC nodes.
+- **Frame-Accurate Timecode Ticking**: Eliminated skipped frames across Art-Net TC, MTC, and LTC via per-frame `timecode:arttc` IPC streaming, MTC quarter-frame interpolation (including `29.97` drop-frame rollover rules), and `requestAnimationFrame`-coalesced direct-DOM `<LiveTimecodeText>` updates.
+- **MTC Full-Frame SysEx Support**: Decodes MTC Full-Frame Universal Real-Time SysEx (`F0 7F <dev> 01 01 ... F7`) locate messages in addition to `0xF1` quarter-frame streams.
 
 ### UI & UX
-- **Traffic Panel Upgrade**: Grouped 4-column Active Universes grid (Art-Net and sACN, click to inspect DMX), plus a live Timecode card.
-- **Event Log Tools**: Search/filter, Copy, TXT and CSV export, Clear with confirmation, and baseline change logging.
-- **Device Drawer Timecode Section**: Shows protocol, live timecode, frame rate, jump count, and LTC input level for timecode sources.
-- **Consistent Modals**: All modals now clear the Windows title bar controls, share a unified backdrop, and toasts always appear above open modals.
-- **Edit Layout Fixes**: Undo/redo reliability fixes and `Ctrl+Y` redo shortcut.
+- **Traffic Panel Upgrade**: Replaced flat universe lists with a grouped 4-column **Active Universes** grid (`Art-Net` and `sACN`, click any tile to inspect DMX) and added a live **Timecode** summary card with quick `Inputs` access.
+- **Event Log Search & Export**: Added real-time search/filter, `Copy`, `TXT` and `CSV` export, 2-click `Confirm?` clear guard, and baseline lock/unlock/diff event logging in both Signal Map and `Devices`.
+- **Modal, Drawer & Layout Polish**:
+  - Added a `Timecode` section to `DeviceDrawer` showing protocol, live timecode, FPS, jump count, and LTC dBFS level bar.
+  - Reserved `58px` top safe-area clearance across all modal backdrops (`.dmx-backdrop`, `.tc-backdrop`, `.shortcuts-backdrop`) so modals never overlap Windows `titleBarOverlay` controls.
+  - Unified modal backdrop styling, aligned MTC/Art-Net TC monospace typography, tied `.tc-meter-fill` to `:root` color tokens, and elevated `.app-toast` (`z-index: 90`) above open modals.
+  - Removed all `backdrop-filter` rules and `pkt` abbreviations across Traffic and reports.
 
 ### Backend, Performance & Reliability
-- **LTC Decoder Fix**: Fixed LTC decoding failing in production builds due to minification, and ensured the audio worklet always runs via a silent output sink.
-- **No LTC Stream Leaks**: Rapidly switching LTC inputs now cleanly cancels previous audio streams and contexts.
-- **Snapshot Storm Eliminated**: Timecode updates no longer trigger full UI snapshots 4× per second; snapshots are sent only on meaningful state changes.
-- **Art-Net TC Tracking**: Art-Net TC senders are classified under the Timecode department, with stop/resume detection and event logging.
-- **Bounded History**: MTC/LTC jump history is capped to the last 60 seconds (max 100 entries).
-- **Show Mode Escape Guard**: `Escape` closes an open modal without exiting Show Mode.
+- **Two-Layer Cached DMX Canvas**: Replaced per-cell DOM updates with pre-baked offscreen background/label canvases, batched active-bar draws, and opaque modal occlusion for zero-lag 512-channel rendering.
+- **LTC AudioWorklet Production Fix**: Aliased `LtcDecoder` inside `buildLtcWorkletCode()` so Vite/esbuild minification cannot break worklet instantiation, resumed suspended `AudioContext`s, and routed the worklet through a silent `GainNode` sink.
+- **Timecode Snapshot Storm Eliminated**: Added structural diffing in `monitor.setTimecodeState()` so ticking digits and sub-millivolt audio noise no longer trigger 4Hz full-snapshot broadcasts.
+- **Additional Hardening**:
+  - Guarded `TimecodeManager.startLtc()` with a sequence token (`ltcStartSeq`) to prevent leaked `MediaStream`/`AudioContext` handles on rapid input switches.
+  - Added Art-Net TC IP normalization (`upsertDevice`), `timecode` department classification, and stop/resume state tracking with event logging.
+  - Bounded MTC/LTC jump history arrays to the last 60 seconds (max 100 entries) and quantized `ltc.level`.
+  - Fixed Edit Layout undo/redo edge cases, added `Ctrl+Y` redo shortcut, and prevented `Escape` from exiting Show Mode while a modal is open.
+
+### Fixes & CI
+- **Automated Release Notes Publishing**: Updated `.github/workflows/release.yml` to publish GitHub Releases directly from `docs/releases/<tag>.md` via `--notes-file` (falling back to `--generate-notes`).
 
 ---
 
