@@ -8,7 +8,7 @@ All notable changes to **StageMonitor** from `v1.0.1` to `v1.0.6` are documented
 
 Eliminates false-positive alerts (loopback detection, grandMA2 onPC IP conflicts, and noisy mDNS/IDLE warnings), adds per-show dismissible warnings, speeds up LAN link-loss recovery, hardens Timecode/DMX Viewer/Signal Map reliability, and makes GitHub Release auto-updater uploads atomic.
 
-### FOH Features
+### Features
 - **Per-Show Dismissible Warnings**: Dismiss expected non-critical `warn` and `info` notices from `Health` or Signal Map Alerts and restore them anytime in one click—persistent per show, reflected across `TopBar`, `Health`, Signal Map, and exported TXT/PDF reports, while keeping all `problem` alerts visible.
 - **Unified Severity & Show Diagnostics**: Aligned severity calculation, alert sorting (`problem > warn > info`), rack issue alerts, baseline diffs, and Show Mode banners across `TopBar`, `Health`, Signal Map, Alert Chime, and reports.
 
