@@ -112,8 +112,13 @@ export const LiveView: React.FC<LiveViewProps> = ({
       <div className="section-head" style={{ marginTop: 0 }}>
         <div>
           <div className="eyebrow">Live Reachability &amp; Event Monitor</div>
-          <h1 style={{ fontSize: 22, margin: 0 }}>
-            {snapshot.iface ? `${snapshot.iface.label} (${snapshot.iface.address})` : 'Live Monitor'}
+          <h1 style={{ fontSize: 22, margin: 0, display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span>
+              {snapshot.iface ? `${snapshot.iface.label} (${snapshot.iface.address})` : 'Live Monitor'}
+            </span>
+            {snapshot.adapterOffline && (
+              <span className="badge badge-problem">ADAPTER DISCONNECTED</span>
+            )}
           </h1>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
@@ -128,44 +133,52 @@ export const LiveView: React.FC<LiveViewProps> = ({
         <>
           <h2 style={{ fontSize: 15 }}>Pinned Critical Devices ({watchedDevices.length})</h2>
           <div className="watchlist-grid">
-            {watchedDevices.map((dev) => (
-              <div key={dev.ip} className={`watch-card ${dev.online ? '' : 'offline'}`}>
-                <div className="watch-card-top">
-                  <strong className="mono">{dev.ip}</strong>
-                  <span className={`badge ${dev.online ? 'badge-ok' : 'badge-problem'}`}>
-                    {dev.online ? 'ONLINE' : 'OFFLINE'}
-                  </span>
-                </div>
-                <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 4 }}>
-                  {dev.displayName || dev.vendor || 'Unnamed device'}
-                </div>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    fontSize: 12,
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  <span className="mono">
-                    {dev.online
-                      ? dev.latencyMs !== null
-                        ? `${dev.latencyMs} ms`
-                        : 'Reachable'
-                      : `Missed ${dev.missedProbes} probes`}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost"
-                    onClick={() => onToggleWatch(dev.ip, false)}
-                    title="Unpin"
+            {watchedDevices.map((dev) => {
+              const isOnline = dev.online && !dev.danteOffline;
+              return (
+                <div key={dev.ip} className={`watch-card ${isOnline ? '' : 'offline'}`}>
+                  <div className="watch-card-top">
+                    <strong className="mono">{dev.ip}</strong>
+                    <span className={`badge ${isOnline ? 'badge-ok' : 'badge-problem'}`}>
+                      {isOnline ? 'ONLINE' : 'OFFLINE'}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 4 }}>
+                    {dev.displayName || dev.vendor || 'Unnamed device'}
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      fontSize: 12,
+                      color: 'var(--text-muted)',
+                    }}
                   >
-                    <PinOff size={12} />
-                  </button>
+                    <span className="mono">
+                      {isOnline
+                        ? dev.latencyMs !== null
+                          ? `${dev.latencyMs} ms`
+                          : 'Reachable'
+                        : dev.danteOffline
+                          ? 'Dante offline'
+                          : dev.missedProbes > 0
+                            ? `Missed ${dev.missedProbes} probes`
+                            : 'No protocol reply'}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => onToggleWatch(dev.ip, false)}
+                      title="Unpin"
+                      aria-label={`Unpin ${dev.displayName || dev.ip}`}
+                    >
+                      <PinOff size={12} />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </>
       )}

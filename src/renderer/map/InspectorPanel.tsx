@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ArrowDown, ArrowUp, ExternalLink, EyeOff, Pin, PinOff, Trash2, Zap } from 'lucide-react';
 import type {
   CableSignal,
@@ -41,6 +41,91 @@ interface InspectorPanelProps {
   onDeleteSelection: () => void;
   onRemovePlannedDevice: (ip: string) => void;
 }
+
+interface UnitNetworkInputsProps {
+  linkedIp: string;
+  community: string;
+  isSnmpSwitch: boolean;
+  onCommitIp: (ip: string | undefined) => void;
+  onCommitCommunity: (comm: string) => void;
+}
+
+const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
+  linkedIp,
+  community,
+  isSnmpSwitch,
+  onCommitIp,
+  onCommitCommunity,
+}) => {
+  const [ipDraft, setIpDraft] = useState(linkedIp);
+  const [commDraft, setCommDraft] = useState(community);
+
+  const commitIp = () => {
+    const trimmed = ipDraft.trim();
+    if (!trimmed) {
+      if (linkedIp) onCommitIp(undefined);
+      return;
+    }
+    const parts = trimmed.split('.');
+    const valid =
+      parts.length === 4 &&
+      parts.every((p) => /^\d+$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
+    if (!valid) {
+      setIpDraft(linkedIp);
+      return;
+    }
+    if (trimmed !== linkedIp) {
+      onCommitIp(trimmed);
+    }
+  };
+
+  const commitComm = () => {
+    if (commDraft !== community) {
+      onCommitCommunity(commDraft);
+    }
+  };
+
+  return (
+    <>
+      <input
+        type="text"
+        className="input mono"
+        placeholder="Or enter Device IP manually..."
+        value={ipDraft}
+        onChange={(e) => setIpDraft(e.target.value)}
+        onBlur={commitIp}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            commitIp();
+            e.currentTarget.blur();
+          } else if (e.key === 'Escape') {
+            setIpDraft(linkedIp);
+            e.currentTarget.blur();
+          }
+        }}
+      />
+      {isSnmpSwitch && (
+        <input
+          type="text"
+          className="input mono"
+          placeholder="public"
+          value={commDraft}
+          onChange={(e) => setCommDraft(e.target.value)}
+          onBlur={commitComm}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              commitComm();
+              e.currentTarget.blur();
+            } else if (e.key === 'Escape') {
+              setCommDraft(community);
+              e.currentTarget.blur();
+            }
+          }}
+        />
+      )}
+    </>
+  );
+};
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   selection,
@@ -146,12 +231,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
-                onClick={() =>
+                onClick={() => {
                   onCommitLayout({
                     ...layout,
                     cards: { ...layout.cards, [card.id]: { ...cl, hidden: true } },
-                  })
-                }
+                  });
+                  onClose();
+                }}
                 title="Hide card (Auto-arrange unhides all cards)"
               >
                 <EyeOff size={13} /> Hide
@@ -310,11 +396,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               value={r.size}
               onChange={(e) => updateRack({ size: Number(e.target.value) })}
             >
-              {[1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24].map((u) => (
-                <option key={u} value={u}>
-                  {u}U
-                </option>
-              ))}
+              {[1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24]
+                .concat(r.size && ![1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24].includes(r.size) ? [r.size] : [])
+                .filter((u) => u >= r.units.length || u === r.size)
+                .sort((a, b) => a - b)
+                .map((u) => (
+                  <option key={u} value={u} disabled={u < r.units.length}>
+                    {u}U
+                  </option>
+                ))}
             </select>
           </label>
         </div>
@@ -417,27 +507,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </option>
               ))}
           </select>
-          <input
-            type="text"
-            className="input mono"
-            placeholder="Or enter Device IP manually..."
-            value={u.linkedIp || ''}
-            onChange={(e) => updateUnit({ linkedIp: e.target.value.trim() || undefined }, false)}
+          <UnitNetworkInputs
+            key={`${u.id}:${u.linkedIp || ''}:${u.community ?? ''}`}
+            linkedIp={u.linkedIp || ''}
+            community={u.community ?? ''}
+            isSnmpSwitch={u.type === 'switch' && switchModelSupportsSnmp(u.model)}
+            onCommitIp={(ip) => updateUnit({ linkedIp: ip })}
+            onCommitCommunity={(comm) => updateUnit({ community: comm })}
           />
-          {u.type === 'switch' &&
-            (switchModelSupportsSnmp(u.model) ? (
-              <input
-                type="text"
-                className="input mono"
-                placeholder="SNMP community (public / Public)"
-                value={u.community || 'public'}
-                onChange={(e) => updateUnit({ community: e.target.value }, false)}
-              />
-            ) : (
-              <p style={{ margin: 0, fontSize: 11, color: 'var(--text-muted)' }}>
-                Ping-monitored switch (no SNMP). Managed via Web UI.
-              </p>
-            ))}
+          {u.type === 'switch' && !switchModelSupportsSnmp(u.model) && (
+            <p style={{ margin: 0, fontSize: 11, color: 'var(--text-muted)' }}>
+              Ping-monitored switch (no SNMP). Managed via Web UI.
+            </p>
+          )}
           {u.linkedIp && onOpenWebUi && (
             <button
               type="button"
@@ -577,47 +659,59 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   if (selection.kind === 'cable') {
     const c = layout.cables.find((x) => x.id === selection.id);
     if (!c) return null;
+    const sigDef = CABLE_SIGNALS.find((s) => s.id === c.signal);
     return (
       <div className="inspector-popover" onMouseDown={(e) => e.stopPropagation()}>
         {renderHeader(`Cable (${c.signal})`, true)}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <input
-            type="text"
-            className="input"
-            placeholder="Cable label (e.g. FOH Fiber A)"
-            value={c.label || ''}
-            onChange={(e) =>
-              onCommitLayout(
-                {
-                  ...layout,
-                  cables: layout.cables.map((item) =>
-                    item.id === c.id ? { ...item, label: e.target.value } : item,
-                  ),
-                },
-                false,
-              )
-            }
-          />
-          <select
-            className="select"
-            value={c.signal}
-            onChange={(e) => {
-              const sig = e.target.value as CableSignal;
-              const def = CABLE_SIGNALS.find((s) => s.id === sig);
-              onCommitLayout({
-                ...layout,
-                cables: layout.cables.map((item) =>
-                  item.id === c.id ? { ...item, signal: sig, color: def?.color || item.color } : item,
-                ),
-              });
-            }}
-          >
-            {CABLE_SIGNALS.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.label}
-              </option>
-            ))}
-          </select>
+          {editing ? (
+            <>
+              <input
+                type="text"
+                className="input"
+                placeholder="Cable label (e.g. FOH Fiber A)"
+                value={c.label || ''}
+                onChange={(e) =>
+                  onCommitLayout(
+                    {
+                      ...layout,
+                      cables: layout.cables.map((item) =>
+                        item.id === c.id ? { ...item, label: e.target.value } : item,
+                      ),
+                    },
+                    false,
+                  )
+                }
+              />
+              <select
+                className="select"
+                value={c.signal}
+                onChange={(e) => {
+                  const sig = e.target.value as CableSignal;
+                  const def = CABLE_SIGNALS.find((s) => s.id === sig);
+                  onCommitLayout({
+                    ...layout,
+                    cables: layout.cables.map((item) =>
+                      item.id === c.id ? { ...item, signal: sig, color: def?.color || item.color } : item,
+                    ),
+                  });
+                }}
+              >
+                {CABLE_SIGNALS.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </>
+          ) : (
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div>
+                <strong style={{ color: 'var(--text)' }}>{c.label || 'Unlabeled cable'}</strong>
+              </div>
+              <div>Signal: {sigDef?.label || c.signal}</div>
+            </div>
+          )}
         </div>
       </div>
     );

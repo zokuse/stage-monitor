@@ -1,6 +1,6 @@
 {
   "name": "stage-monitor",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "Pre-show network diagnostics and live reachability monitor for live production crews",
   "author": "StageMonitor",
   "repository": {
@@ -10,7 +10,7 @@
   "main": "dist-electron/main/index.js",
   "private": true,
   "scripts": {
-    "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
+    "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "build:main": "tsc -p tsconfig.main.json",
     "build:renderer": "vite build",
     "build": "npm run build:main && npm run build:renderer",

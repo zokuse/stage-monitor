@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Clock, Copy, Download, Search, Settings, Trash2, X } from 'lucide-react';
+import { Clock, Copy, Download, RotateCcw, Search, Settings, Trash2, X } from 'lucide-react';
 import type {
   DiagnosticFinding,
   DmxSubscription,
@@ -23,6 +23,9 @@ export interface SidePrefs {
 interface MapSidePanelProps {
   snapshot: MonitorSnapshot;
   mergedAlerts: DiagnosticFinding[];
+  dismissedAlerts?: DiagnosticFinding[];
+  onDismissAlert?: (id: string) => void;
+  onRestoreAlerts?: () => void;
   filteredEvents: EngineEvent[];
   sideTab: SideTab;
   onChangeSideTab: (tab: SideTab) => void;
@@ -44,6 +47,9 @@ interface MapSidePanelProps {
 export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
   snapshot,
   mergedAlerts,
+  dismissedAlerts = [],
+  onDismissAlert,
+  onRestoreAlerts,
   filteredEvents,
   sideTab,
   onChangeSideTab,
@@ -169,12 +175,28 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {mergedAlerts.length === 0 ? (
               <div className="panel-card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-                No alerts — network, cables &amp; protocols are clean.
+                {dismissedAlerts.length > 0
+                  ? `No active alerts — ${dismissedAlerts.length} warning(s) dismissed.`
+                  : 'No alerts — network, cables & protocols are clean.'}
               </div>
             ) : (
               mergedAlerts.map((f) => (
                 <div key={f.id} className={`event-item sev-${f.severity}`}>
-                  <div style={{ fontWeight: 600, marginBottom: 2 }}>{f.title}</div>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 }}>
+                    <div style={{ fontWeight: 600, marginBottom: 2 }}>{f.title}</div>
+                    {f.severity !== 'problem' && onDismissAlert && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        style={{ padding: '1px 5px', flexShrink: 0 }}
+                        onClick={() => onDismissAlert(f.id)}
+                        title="Dismiss warning for this show"
+                        aria-label={`Dismiss ${f.title}`}
+                      >
+                        <X size={11} />
+                      </button>
+                    )}
+                  </div>
                   <div style={{ color: 'var(--text-muted)' }}>{f.summary}</div>
                   {sidePrefs.expandAlerts && f.remediation.length > 0 && (
                     <ul style={{ margin: '6px 0 0 16px', padding: 0, color: 'var(--text-muted)' }}>
@@ -185,6 +207,18 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
                   )}
                 </div>
               ))
+            )}
+            {dismissedAlerts.length > 0 && onRestoreAlerts && (
+              <div className="dismissed-bar">
+                <span>{dismissedAlerts.length} dismissed</span>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={onRestoreAlerts}
+                >
+                  <RotateCcw size={11} /> Restore all
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -278,7 +312,7 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
                           className={`uni-tile is-sacn ${f.active ? '' : 'is-stopped'}`}
                           title={`sACN Universe ${f.universe} from ${f.name || f.src} (${f.active ? `${f.rate} Hz` : 'Stopped'}) — Click to inspect live DMX`}
                           onClick={() =>
-                            onInspectDmx({ protocol: 'sacn', universe: f.universe, src: f.src })
+                            onInspectDmx({ protocol: 'sacn', universe: f.universe, src: f.src, cid: f.cid })
                           }
                         >
                           <span className="uni-tile-u mono">U{f.universe}</span>

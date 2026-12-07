@@ -1,5 +1,6 @@
 import snmp, { type SnmpSession, type Varbind } from 'net-snmp';
 import type { DiagnosticSeverity, SwitchPortState, SwitchState, SwitchTarget } from '../../shared/types';
+import { isValidIpv4 } from './netinfo';
 
 const OID = {
   sysName: '1.3.6.1.2.1.1.5.0',
@@ -123,7 +124,7 @@ function walkTable(
       resolve(val);
     };
 
-    const timer = setTimeout(() => finish(rows), timeoutMs);
+    const timer = setTimeout(() => finish(rows.length > 0 ? rows : null), timeoutMs);
 
     try {
       session.subtree(
@@ -351,9 +352,14 @@ export async function readSwitch(ip: string, community: string): Promise<SwitchS
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
   return Promise.race([
-    promise,
-    new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
+    promise.finally(() => {
+      if (timer) clearTimeout(timer);
+    }),
+    new Promise<T>((resolve) => {
+      timer = setTimeout(() => resolve(fallback), ms);
+    }),
   ]);
 }
 
@@ -363,6 +369,10 @@ export class SwitchWatcher {
   private timer: NodeJS.Timeout | null = null;
   private busy = false;
   private busyAt = 0;
+  private activePollId = 0;
+  private active = false;
+  private pendingPoll = false;
+  private pollGen = 0;
 
   constructor(
     private readonly onChange: () => void,
@@ -370,9 +380,30 @@ export class SwitchWatcher {
     private readonly onRead?: (ip: string, state: SwitchState) => void,
   ) {}
 
+  public resetData(): void {
+    this.data.clear();
+  }
+
+  private stopPolling(): void {
+    this.pendingPoll = false;
+    this.pollGen++;
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  public start(): void {
+    this.active = true;
+    if (this.targets.length > 0 && !this.timer) {
+      this.timer = setInterval(() => void this.poll(), 5000);
+      void this.poll(true);
+    }
+  }
+
   public setTargets(list: SwitchTarget[]): void {
     const clean = (list || [])
-      .filter((t) => t && /^\d+\.\d+\.\d+\.\d+$/.test(t.ip))
+      .filter((t) => t && isValidIpv4(t.ip))
       .map((t) => ({
         ip: t.ip,
         community: String(t.community || 'public').trim().slice(0, 64) || 'public',
@@ -380,24 +411,30 @@ export class SwitchWatcher {
       .slice(0, 32);
 
     if (JSON.stringify(clean) === JSON.stringify(this.targets)) {
+      if (this.targets.length > 0 && this.active && !this.timer) {
+        this.timer = setInterval(() => void this.poll(), 5000);
+        void this.poll(true);
+      }
       return;
     }
 
     this.targets = clean;
+    this.pollGen++;
     for (const ip of Array.from(this.data.keys())) {
       if (!this.targets.some((t) => t.ip === ip)) {
         this.data.delete(ip);
       }
     }
 
-    if (this.targets.length > 0 && !this.timer) {
-      this.timer = setInterval(() => void this.poll(), 5000);
-    } else if (this.targets.length === 0) {
-      this.stop();
-    }
-
     if (this.targets.length > 0) {
-      void this.poll(true);
+      if (this.active) {
+        if (!this.timer) {
+          this.timer = setInterval(() => void this.poll(), 5000);
+        }
+        void this.poll(true);
+      }
+    } else {
+      this.stopPolling();
     }
   }
 
@@ -406,19 +443,33 @@ export class SwitchWatcher {
   }
 
   public async poll(force = false): Promise<void> {
-    if (this.targets.length === 0) return;
-    if (this.busy && !(force && Date.now() - this.busyAt > 30000)) return;
+    if (!this.active || this.targets.length === 0) return;
+    if (this.busy && !(force && Date.now() - this.busyAt > 30000)) {
+      if (force) this.pendingPoll = true;
+      return;
+    }
+    const pollId = ++this.activePollId;
     this.busy = true;
     this.busyAt = Date.now();
+    this.pendingPoll = false;
+    const gen = this.pollGen;
     try {
-      await Promise.all(this.targets.map((t) => this.readOne(t)));
-      this.onChange();
+      await Promise.all(this.targets.map((t) => this.readOne(t, gen)));
+      if (this.active && this.pollGen === gen && this.activePollId === pollId) {
+        this.onChange();
+      }
     } finally {
-      this.busy = false;
+      if (this.activePollId === pollId) {
+        this.busy = false;
+        if (this.pendingPoll && this.active && this.targets.length > 0) {
+          this.pendingPoll = false;
+          void this.poll(true);
+        }
+      }
     }
   }
 
-  private async readOne(target: SwitchTarget): Promise<void> {
+  private async readOne(target: SwitchTarget, gen: number): Promise<void> {
     const prev = this.data.get(target.ip);
     const result = await withTimeout<SwitchState>(
       readSwitch(target.ip, target.community).catch((err): SwitchState => ({
@@ -435,6 +486,14 @@ export class SwitchWatcher {
         error: 'Switch took too long to answer SNMP.',
       },
     );
+
+    if (
+      !this.active ||
+      this.pollGen !== gen ||
+      !this.targets.some((t) => t.ip === target.ip && t.community === target.community)
+    ) {
+      return;
+    }
 
     if (!result.ok && prev && prev.ok) {
       const misses = (prev.misses || 0) + 1;
@@ -461,7 +520,10 @@ export class SwitchWatcher {
             `${result.name || target.ip}: port ${port.n} dropped from ${old.speed} to ${port.speed} Mb`,
           );
         }
-        port.prevSpeed = old.prevSpeed || old.speed;
+        port.prevSpeed =
+          port.speed && old.prevSpeed && port.speed >= old.prevSpeed
+            ? port.speed
+            : old.prevSpeed || old.speed;
         port.errorsRising = port.inErrors > old.inErrors;
         port.downSince = !port.up ? old.downSince || (old.up ? Date.now() : null) : null;
       }
@@ -485,9 +547,7 @@ export class SwitchWatcher {
   }
 
   public stop(): void {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
+    this.active = false;
+    this.stopPolling();
   }
 }

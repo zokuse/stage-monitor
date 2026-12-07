@@ -142,6 +142,7 @@ export class AppUpdaterManager {
     });
 
     up.on('error', (err: unknown) => {
+      this.errorEmittedInOp = true;
       this.opts.onErrorLog?.(err);
       if (!this.lastCheckManual && this.state.status === 'checking') {
         this.setState({ status: 'idle', error: undefined, checkedAt: Date.now() });
@@ -151,6 +152,9 @@ export class AppUpdaterManager {
       this.setState({ status: 'error', error: message, checkedAt: Date.now() });
     });
   }
+
+  private errorEmittedInOp = false;
+  private installing = false;
 
   public getState(): UpdateState {
     return { ...this.state };
@@ -172,7 +176,10 @@ export class AppUpdaterManager {
       clearInterval(this.periodicTimer);
     }
     this.periodicTimer = setInterval(() => {
-      if (!this.opts.isShowMode() && (this.state.status === 'idle' || this.state.status === 'not-available')) {
+      if (
+        !this.opts.isShowMode() &&
+        (this.state.status === 'idle' || this.state.status === 'not-available' || this.state.status === 'error')
+      ) {
         void this.check(false);
       }
     }, periodicMs);
@@ -189,15 +196,19 @@ export class AppUpdaterManager {
     }
 
     if (this.state.status === 'checking' || this.state.status === 'downloading') {
+      if (manual) this.lastCheckManual = true;
       return this.getState();
     }
 
     this.lastCheckManual = manual;
+    this.errorEmittedInOp = false;
     this.setState({ status: 'checking', error: undefined });
     try {
       await this.updater.checkForUpdates();
     } catch (err) {
-      this.opts.onErrorLog?.(err);
+      if (!this.errorEmittedInOp) {
+        this.opts.onErrorLog?.(err);
+      }
       if (this.getState().status === 'checking') {
         if (!manual) {
           this.setState({ status: 'idle', error: undefined, checkedAt: Date.now() });
@@ -211,15 +222,21 @@ export class AppUpdaterManager {
   }
 
   public async download(): Promise<boolean> {
-    if (!this.opts.isPackaged || !this.updater || this.state.status !== 'available') {
+    const canDownload =
+      this.state.status === 'available' ||
+      (this.state.status === 'error' && Boolean(this.state.availableVersion));
+    if (!this.opts.isPackaged || !this.updater || !canDownload) {
       return false;
     }
+    this.errorEmittedInOp = false;
     this.setState({ status: 'downloading', progressPercent: 0, error: undefined });
     try {
       await this.updater.downloadUpdate();
       return true;
     } catch (err) {
-      this.opts.onErrorLog?.(err);
+      if (!this.errorEmittedInOp) {
+        this.opts.onErrorLog?.(err);
+      }
       const message = err instanceof Error ? err.message : String(err || 'Download failed');
       this.setState({ status: 'error', error: message });
       return false;
@@ -227,12 +244,18 @@ export class AppUpdaterManager {
   }
 
   public async install(): Promise<boolean> {
-    if (!this.opts.isPackaged || !this.updater || this.state.status !== 'downloaded') {
+    if (!this.opts.isPackaged || !this.updater || this.state.status !== 'downloaded' || this.installing) {
       return false;
     }
-    await this.opts.onBeforeInstall();
-    this.updater.quitAndInstall(false, true);
-    return true;
+    this.installing = true;
+    try {
+      await this.opts.onBeforeInstall();
+      this.updater.quitAndInstall(false, true);
+      return true;
+    } catch {
+      this.installing = false;
+      return false;
+    }
   }
 
   public dispose(): void {

@@ -1,6 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LtcDecoder, type LtcFrame } from '../src/renderer/timecode/ltcDecoder';
-import { addOneFrame, buildLtcWorkletCode } from '../src/renderer/timecode/timecodeManager';
+import {
+  addOneFrame,
+  applyLtcFrame,
+  buildLtcWorkletCode,
+  type InternalLtcState,
+  TimecodeManager,
+} from '../src/renderer/timecode/timecodeManager';
 
 function buildLtcFrameBits(h: number, m: number, s: number, f: number, df = false): number[] {
   const bits = new Array<number>(80).fill(0);
@@ -134,5 +140,141 @@ describe('LtcDecoder', () => {
     expect(addOneFrame({ h: 0, m: 0, s: 59, f: 29 }, 29.97)).toEqual({ h: 0, m: 1, s: 0, f: 2 });
     // Every 10th minute preserves frames 00 and 01
     expect(addOneFrame({ h: 0, m: 9, s: 59, f: 29 }, 29.97)).toEqual({ h: 0, m: 10, s: 0, f: 0 });
+  });
+});
+
+describe('TimecodeManager MTC quarter-frame recovery', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function sendQuarterFrames(
+    mgr: TimecodeManager,
+    name: string,
+    pieces: number[],
+    h: number,
+    m: number,
+    s: number,
+    f: number,
+    rateIdx = 1,
+  ): void {
+    const nibbles = [
+      f & 0x0f,
+      (f >> 4) & 0x0f,
+      s & 0x0f,
+      (s >> 4) & 0x0f,
+      m & 0x0f,
+      (m >> 4) & 0x0f,
+      h & 0x0f,
+      ((rateIdx & 3) << 1) | ((h >> 4) & 0x01),
+    ];
+    const fn = (mgr as unknown as { onMidiMessage: (n: string, d: Uint8Array) => void }).onMidiMessage.bind(mgr);
+    for (const p of pieces) {
+      fn(name, new Uint8Array([0xf1, ((p & 0x07) << 4) | (nibbles[p] & 0x0f)]));
+    }
+  }
+
+  it('resets gotMask after >700ms MTC gap so stale low nibbles cannot mix with resumed high nibbles', () => {
+    let nowPerf = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => nowPerf);
+
+    const mgr = new TimecodeManager();
+    sendQuarterFrames(mgr, 'MTC In 1', [0, 1, 2, 3, 4, 5, 6, 7], 1, 2, 3, 4);
+    expect(mgr.getSnapshot().mtc[0]).toMatchObject({
+      name: 'MTC In 1',
+      running: true,
+      tc: '01:02:03:04',
+      fps: 25,
+    });
+
+    // Pause >700ms then send only upper quarter-frames (4..7) of a new timecode.
+    nowPerf += 850;
+    sendQuarterFrames(mgr, 'MTC In 1', [4, 5, 6, 7], 5, 6, 7, 8);
+    expect(mgr.getSnapshot().mtc[0].tc).toBe('01:02:03:04');
+
+    // Once all 8 pieces (0..7) arrive cleanly for the new sequence, tc updates cleanly without corruption.
+    sendQuarterFrames(mgr, 'MTC In 1', [0, 1, 2, 3, 4, 5, 6, 7], 5, 6, 7, 8);
+    expect(mgr.getSnapshot().mtc[0]).toMatchObject({
+      running: true,
+      tc: '05:06:07:08',
+      jumpsRecent: 0,
+    });
+  });
+
+  it('MTC SysEx full-frame resets stale gotMask and avoids false jump on locate+play', () => {
+    let nowPerf = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => nowPerf);
+    const mgr = new TimecodeManager();
+    sendQuarterFrames(mgr, 'MTC In 1', [0, 1, 2, 3, 4, 5, 6, 7], 1, 2, 3, 4);
+
+    // Send Full-Frame SysEx for 00:05:00:00 (25 fps: rateIdx=1 -> 0x20 | 0 = 0x20)
+    const fn = (mgr as unknown as { onMidiMessage: (n: string, d: Uint8Array) => void }).onMidiMessage.bind(mgr);
+    nowPerf += 200;
+    fn('MTC In 1', new Uint8Array([0xf0, 0x7f, 0x7f, 0x01, 0x01, 0x20, 5, 0, 0, 0xf7]));
+    expect(mgr.getSnapshot().mtc[0].tc).toBe('00:05:00:00');
+
+    // Immediately send partial upper nibbles 4..7 — should NOT mix old lower nibbles 03:04!
+    nowPerf += 30;
+    sendQuarterFrames(mgr, 'MTC In 1', [4, 5, 6, 7], 0, 5, 1, 2);
+    expect(mgr.getSnapshot().mtc[0].tc).toBe('00:05:00:00');
+
+    // Sending all 8 pieces starting from locate position produces 0 jumps
+    sendQuarterFrames(mgr, 'MTC In 1', [0, 1, 2, 3, 4, 5, 6, 7], 0, 5, 0, 0);
+    expect(mgr.getSnapshot().mtc[0]).toMatchObject({
+      tc: '00:05:00:00',
+      jumpsRecent: 0,
+    });
+  });
+
+  it('LTC two-bucket peak window holds steady 29.97 fps across window boundaries and detects mid-minute 2-frame drops', () => {
+    const st: InternalLtcState = {
+      enabled: true,
+      deviceId: 'dev1',
+      deviceLabel: 'USB LTC',
+      channel: 0,
+      level: 0.2,
+      lastLevelAt: 1000,
+      running: false,
+      fps: null,
+      fpsLabel: null,
+      tc: null,
+      lastAt: 0,
+      prevWinMaxF: 0,
+      curWinMaxF: 0,
+      winStartAt: 0,
+      df: false,
+      jumps: [],
+      startedAt: 1000,
+      prev: null,
+    };
+
+    let t = 1000;
+    let tc = { h: 0, m: 0, s: 0, f: 0 };
+    // Feed 3 full seconds (90 frames at 29.97 DF); check fps stays locked once :29 is reached
+    for (let i = 0; i < 90; i++) {
+      applyLtcFrame(st, { ...tc, df: true }, t);
+      if (i >= 29) {
+        expect(st.fps).toBe(29.97);
+      }
+      t += 33.36;
+      tc = addOneFrame(tc, 29.97);
+    }
+    expect(st.jumps).toHaveLength(0);
+
+    // Mid-minute 2-frame skip (diff === 3 NOT at non-10th-minute boundary) must flag a real jump
+    applyLtcFrame(st, { h: 0, m: 0, s: 3, f: 2, df: true }, t + 33.36);
+    expect(st.jumps).toHaveLength(1);
+
+    // Pause >1500ms then resume at 25 fps — resetting window avoids false jump on :24 -> :00 rollover
+    st.jumps = [];
+    let t2 = t + 2500;
+    let tc2 = { h: 1, m: 0, s: 0, f: 0 };
+    for (let i = 0; i < 35; i++) {
+      applyLtcFrame(st, { ...tc2, df: false }, t2);
+      t2 += 40;
+      tc2 = addOneFrame(tc2, 25);
+    }
+    expect(st.fps).toBe(25);
+    expect(st.jumps).toHaveLength(0);
   });
 });

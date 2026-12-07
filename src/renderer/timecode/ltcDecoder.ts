@@ -103,12 +103,23 @@ export class LtcDecoder {
       return val;
     };
 
+    const fUnits = readBits(0, 4);
+    const fTens = readBits(8, 2);
+    const sUnits = readBits(16, 4);
+    const sTens = readBits(24, 3);
+    const mUnits = readBits(32, 4);
+    const mTens = readBits(40, 3);
+    const hUnits = readBits(48, 4);
+    const hTens = readBits(56, 2);
+
+    if (fUnits >= 10 || sUnits >= 10 || mUnits >= 10 || hUnits >= 10) return;
+
     const frame: LtcFrame = {
-      f: readBits(0, 4) + 10 * readBits(8, 2),
+      f: fUnits + 10 * fTens,
       df: Boolean(bits[10]),
-      s: readBits(16, 4) + 10 * readBits(24, 3),
-      m: readBits(32, 4) + 10 * readBits(40, 3),
-      h: readBits(48, 4) + 10 * readBits(56, 2),
+      s: sUnits + 10 * sTens,
+      m: mUnits + 10 * mTens,
+      h: hUnits + 10 * hTens,
     };
 
     if (frame.f < 30 && frame.s < 60 && frame.m < 60 && frame.h < 24) {

@@ -182,7 +182,7 @@ export function renderSignalMapPng({ showName, snapshot, layout, cards }: Export
     ctx.font = '10px Consolas, monospace';
     ctx.fillText(`${rack.size}U`, rr.x + rr.w - 30, rr.y + 23);
 
-    rack.units.slice(0, rack.size).forEach((u, idx) => {
+    rack.units.forEach((u, idx) => {
       const ux = rr.x + 34;
       const uy = rr.y + 44 + idx * 52;
       const uw = rr.w - 42;

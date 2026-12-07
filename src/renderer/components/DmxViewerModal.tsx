@@ -23,14 +23,18 @@ function parseChannelFilter(query: string): Set<number> | null {
   const trimmed = query.trim();
   if (!trimmed) return null;
   const set = new Set<number>();
-  for (const part of trimmed.split(/[,\s]+/)) {
+  const normalized = trimmed.replace(/\s*-\s*/g, '-');
+  for (const part of normalized.split(/[,\s]+/)) {
     if (!part) continue;
-    const rangeMatch = /^(\d{1,3})\s*-\s*(\d{1,3})$/.exec(part);
+    const rangeMatch = /^(\d+)-(\d+)$/.exec(part);
     if (rangeMatch) {
-      const a = Math.max(1, Math.min(512, Number(rangeMatch[1])));
-      const b = Math.max(1, Math.min(512, Number(rangeMatch[2])));
-      const lo = Math.min(a, b);
-      const hi = Math.max(a, b);
+      const rawA = Number(rangeMatch[1]);
+      const rawB = Number(rangeMatch[2]);
+      const loRaw = Math.min(rawA, rawB);
+      const hiRaw = Math.max(rawA, rawB);
+      if (hiRaw < 1 || loRaw > 512) continue;
+      const lo = Math.max(1, loRaw);
+      const hi = Math.min(512, hiRaw);
       for (let ch = lo; ch <= hi; ch++) set.add(ch);
       continue;
     }
@@ -49,6 +53,7 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
   onClose,
 }) => {
   const [hasFrame, setHasFrame] = useState(false);
+  const [streamStale, setStreamStale] = useState(false);
   const [paused, setPaused] = useState(false);
   const [activeOnly, setActiveOnly] = useState(false);
   const [channelQuery, setChannelQuery] = useState('');
@@ -82,6 +87,7 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
   const hoverRafRef = useRef<number | null>(null);
   const lastTipKeyRef = useRef<string>('');
   const lastTeleAtRef = useRef<number>(0);
+  const lastFrameAtRef = useRef<number>(0);
 
   const selectedChRef = useRef<number | null>(null);
   const historySamplesRef = useRef<number[]>([]);
@@ -567,8 +573,10 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
     rafRef.current = window.requestAnimationFrame(drawFrame);
   }, [drawScopeNow]);
 
+  const isOpen = Boolean(target);
+
   useEffect(() => {
-    if (!target) return undefined;
+    if (!isOpen) return undefined;
     const canvas = canvasRef.current;
     if (!canvas) return undefined;
 
@@ -592,7 +600,7 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
     });
     ro.observe(canvas);
     return () => ro.disconnect();
-  }, [rebuildStaticLayers, scheduleDraw, target]);
+  }, [isOpen, rebuildStaticLayers, scheduleDraw]);
 
   useEffect(() => {
     if (selectedCh === null) return undefined;
@@ -621,8 +629,19 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
     return () => ro.disconnect();
   }, [drawScopeNow, selectedCh]);
 
+  const targetProto = target?.protocol;
+  const targetUni = target?.universe;
+  const targetSrc = target?.src;
+  const targetCid = target?.cid;
+
   useEffect(() => {
-    if (!target) return undefined;
+    if (!targetProto || targetUni === undefined) return undefined;
+    const subTarget: DmxSubscription = {
+      protocol: targetProto,
+      universe: targetUni,
+      src: targetSrc,
+      cid: targetCid,
+    };
     frameRef.current = null;
     hoveredIdxRef.current = null;
     pointerPosRef.current = null;
@@ -630,19 +649,21 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
     historySamplesRef.current = [];
     lastTipKeyRef.current = '';
     lastTeleAtRef.current = 0;
+    lastFrameAtRef.current = 0;
     tooltipRef.current?.classList.remove('visible');
     setSelectedCh(null);
     selectedChRef.current = null;
     setHasFrame(false);
+    setStreamStale(false);
     setPaused(false);
     optsRef.current.paused = false;
 
-    const targetDev = target.src
-      ? snapshotRef.current.devices.find((d) => d.ip === target.src)
+    const targetDev = subTarget.src
+      ? snapshotRef.current.devices.find((d) => d.ip === subTarget.src)
       : undefined;
     const targetName = targetDev?.displayName || targetDev?.label;
     setMetaText({
-      senderLabel: target.src ? (targetName ? `${targetName} (${target.src})` : target.src) : null,
+      senderLabel: subTarget.src ? (targetName ? `${targetName} (${subTarget.src})` : subTarget.src) : null,
       priority: undefined,
     });
 
@@ -652,15 +673,19 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
     if (seqSpanRef.current) seqSpanRef.current.textContent = '';
     scheduleDraw();
 
-    void window.stageMonitor?.subscribeDmx(target).catch(() => {});
+    void window.stageMonitor?.subscribeDmx(subTarget).catch(() => {});
     const unsub = window.stageMonitor?.onDmxFrame((incoming) => {
       if (optsRef.current.paused) return;
-      if (incoming.protocol !== target.protocol || incoming.universe !== target.universe) return;
-      if (target.src && incoming.src !== target.src) return;
+      if (incoming.protocol !== subTarget.protocol || incoming.universe !== subTarget.universe) return;
+      if (subTarget.src && incoming.src !== subTarget.src) return;
+      if (subTarget.cid && incoming.cid && incoming.cid !== subTarget.cid) return;
 
       const ch = incoming.channels;
       const wasMissing = frameRef.current === null;
       frameRef.current = incoming;
+      const now = performance.now();
+      lastFrameAtRef.current = now;
+      setStreamStale(false);
 
       if (selectedChRef.current !== null) {
         const samples = historySamplesRef.current;
@@ -670,7 +695,6 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
       }
 
       // Throttle header DOM telemetry updates to every 400ms (plus immediate on first frame)
-      const now = performance.now();
       if (wasMissing || now - lastTeleAtRef.current >= 400) {
         lastTeleAtRef.current = now;
         let activeCount = 0;
@@ -687,20 +711,34 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
         updateTooltip();
       }
 
+      const dev = snapshotRef.current.devices.find((d) => d.ip === incoming.src);
+      const devLabel = incoming.sourceName || dev?.displayName || dev?.label;
+      const nextSenderLabel = devLabel ? `${devLabel} (${incoming.src})` : incoming.src;
+      const nextPriority = incoming.protocol === 'sacn' ? incoming.priority : undefined;
       if (wasMissing) {
-        const dev = snapshotRef.current.devices.find((d) => d.ip === incoming.src);
-        const devLabel = incoming.sourceName || dev?.displayName || dev?.label;
-        setMetaText({
-          senderLabel: devLabel ? `${devLabel} (${incoming.src})` : incoming.src,
-          priority: incoming.protocol === 'sacn' ? incoming.priority : undefined,
-        });
+        setMetaText({ senderLabel: nextSenderLabel, priority: nextPriority });
         setHasFrame(true);
+      } else {
+        setMetaText((prev) =>
+          prev.senderLabel === nextSenderLabel && prev.priority === nextPriority
+            ? prev
+            : { senderLabel: nextSenderLabel, priority: nextPriority },
+        );
       }
 
       scheduleDraw();
     });
 
+    const staleTimer = window.setInterval(() => {
+      if (optsRef.current.paused || !lastFrameAtRef.current) return;
+      if (performance.now() - lastFrameAtRef.current > 3000) {
+        setStreamStale(true);
+        if (rateTextRef.current) rateTextRef.current.textContent = 'Stopped (0 Hz)';
+      }
+    }, 1000);
+
     return () => {
+      window.clearInterval(staleTimer);
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
@@ -712,7 +750,7 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
       unsub?.();
       void window.stageMonitor?.unsubscribeDmx().catch(() => {});
     };
-  }, [scheduleDraw, target, updateScopeReadout, updateTooltip]);
+  }, [scheduleDraw, targetCid, targetProto, targetSrc, targetUni, updateScopeReadout, updateTooltip]);
 
   useEffect(() => {
     scheduleDraw();
@@ -734,30 +772,47 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
     const list: UniverseOption[] = [];
     const seenKeys = new Set<string>();
     const artSorted = [...snapshot.artnetFlows].sort((a, b) => a.universe - b.universe);
+    const artUniCounts = new Map<number, number>();
+    for (const f of artSorted) artUniCounts.set(f.universe, (artUniCounts.get(f.universe) || 0) + 1);
     for (const f of artSorted) {
-      const key = `artnet|${f.universe}|${f.src}`;
+      const key = `artnet|${f.universe}|${f.src}|`;
       seenKeys.add(key);
+      const multi = (artUniCounts.get(f.universe) || 0) > 1;
+      const suffix = multi ? ` · .${f.src.split('.').pop() || f.src}` : '';
       list.push({
         key,
-        shortLabel: `Art U${f.universe}`,
+        shortLabel: `Art U${f.universe}${suffix}`,
         title: `Art-Net Universe ${f.universe} · ${f.src} (${f.active ? `${f.rate} Hz` : 'Stopped'})`,
         sub: { protocol: 'artnet', universe: f.universe, src: f.src },
       });
     }
     const sacnSorted = [...snapshot.sacnFlows].sort((a, b) => a.universe - b.universe);
+    const sacnUniCounts = new Map<number, number>();
+    for (const f of sacnSorted) sacnUniCounts.set(f.universe, (sacnUniCounts.get(f.universe) || 0) + 1);
     for (const f of sacnSorted) {
-      const key = `sacn|${f.universe}|${f.src}`;
+      const key = `sacn|${f.universe}|${f.src}|${f.cid}`;
       seenKeys.add(key);
+      const multi = (sacnUniCounts.get(f.universe) || 0) > 1;
+      const suffix = multi ? ` · ${f.name || `.${f.src.split('.').pop()}`}` : '';
       list.push({
         key,
-        shortLabel: `sACN U${f.universe}`,
+        shortLabel: `sACN U${f.universe}${suffix}`,
         title: `sACN Universe ${f.universe} · ${f.name || f.src} (${f.active ? `${f.rate} Hz` : 'Stopped'})`,
-        sub: { protocol: 'sacn', universe: f.universe, src: f.src },
+        sub: { protocol: 'sacn', universe: f.universe, src: f.src, cid: f.cid },
       });
     }
     if (target) {
-      const targetKey = `${target.protocol}|${target.universe}|${target.src || ''}`;
-      if (!seenKeys.has(targetKey)) {
+      const targetKey = `${target.protocol}|${target.universe}|${target.src || ''}|${target.cid || ''}`;
+      const hasMatchingFlow =
+        seenKeys.has(targetKey) ||
+        list.some(
+          (opt) =>
+            opt.sub.protocol === target.protocol &&
+            opt.sub.universe === target.universe &&
+            (!target.src || opt.sub.src === target.src) &&
+            (!target.cid || opt.sub.cid === target.cid),
+        );
+      if (!hasMatchingFlow) {
         list.unshift({
           key: targetKey,
           shortLabel: `${target.protocol === 'artnet' ? 'Art' : 'sACN'} U${target.universe}`,
@@ -847,13 +902,14 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
 
   if (!target) return null;
 
-  const selectedKey = `${target.protocol}|${target.universe}|${target.src || ''}`;
+  const selectedKey = `${target.protocol}|${target.universe}|${target.src || ''}|${target.cid || ''}`;
 
   return (
     <div className="dmx-backdrop" onClick={onClose}>
       <div
         className="dmx-modal-box"
         role="dialog"
+        aria-modal="true"
         aria-label="DMX Viewer"
         onClick={(e) => e.stopPropagation()}
       >
@@ -871,7 +927,9 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
                   type="button"
                   className={`dmx-uni-btn ${opt.key === selectedKey ? 'active' : ''}`}
                   title={opt.title}
-                  onClick={() => onChangeTarget(opt.sub)}
+                  onClick={() => {
+                    if (opt.key !== selectedKey) onChangeTarget(opt.sub);
+                  }}
                 >
                   {opt.shortLabel}
                 </button>
@@ -910,16 +968,11 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
                 {target.protocol === 'artnet' ? 'ART-NET' : 'sACN'} UNIVERSE {target.universe} (512 CHANNELS)
               </span>
               <div className="dmx-telemetry mono">
-                <span className={`dot ${hasFrame ? (paused ? 'warn' : 'ok') : 'warn'}`} />
-                {hasFrame ? (
-                  <>
-                    <span ref={rateTextRef} className="dmx-tele-hi" />
-                    <span className="dmx-tele-sep">·</span>
-                    <span ref={activeTextRef} />
-                  </>
-                ) : (
-                  <span>Listening...</span>
-                )}
+                <span className={`dot ${hasFrame ? (paused || streamStale ? 'warn' : 'ok') : 'warn'}`} />
+                <span ref={rateTextRef} className="dmx-tele-hi" style={{ display: hasFrame ? undefined : 'none' }} />
+                <span className="dmx-tele-sep" style={{ display: hasFrame ? undefined : 'none' }}>·</span>
+                <span ref={activeTextRef} style={{ display: hasFrame ? undefined : 'none' }} />
+                {!hasFrame && <span>Listening...</span>}
                 {metaText.senderLabel && (
                   <>
                     <span className="dmx-tele-sep">·</span>

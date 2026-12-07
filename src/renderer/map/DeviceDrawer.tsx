@@ -326,7 +326,7 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
                   <span>Frame Rate</span>
                   <span>
                     {ltcSource.fpsLabel || '—'}
-                    {ltcSource.df ? ' (DF)' : ''}
+                    {ltcSource.df && !ltcSource.fpsLabel?.includes('drop') ? ' (DF)' : ''}
                   </span>
                   {ltcSource.jumpsRecent > 0 && (
                     <>
@@ -401,7 +401,7 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
                   className="drawer-stream-btn mono"
                   title="Inspect live DMX channels"
                   onClick={() =>
-                    onInspectDmx?.({ protocol: 'sacn', universe: f.universe, src: f.src })
+                    onInspectDmx?.({ protocol: 'sacn', universe: f.universe, src: f.src, cid: f.cid })
                   }
                 >
                   <span>

@@ -18,6 +18,7 @@ import type {
 
 export interface DiagnosticsInput {
   iface: NetworkInterfaceInfo | null;
+  adapterOffline?: boolean;
   allInterfaces: NetworkInterfaceInfo[];
   devices: DiscoveredDevice[];
   portChecks: PortCheckResult[];
@@ -53,6 +54,7 @@ export function evaluateDiagnostics(input: DiagnosticsInput): DiagnosticsOutput 
   const findings: DiagnosticFinding[] = [];
   const {
     iface,
+    adapterOffline = false,
     allInterfaces,
     devices,
     portChecks,
@@ -88,6 +90,22 @@ export function evaluateDiagnostics(input: DiagnosticsInput): DiagnosticsOutput 
       ],
     });
   } else {
+    if (adapterOffline) {
+      findings.push({
+        id: 'adapter-disconnected',
+        category: 'adapter',
+        severity: 'problem',
+        title: `Show network cable disconnected (${iface.label})`,
+        summary: `Adapter "${iface.label}" (${iface.address}) lost its network link.`,
+        why: 'When Ethernet is unplugged or the adapter drops link, show lighting, audio, and discovery traffic cannot reach or leave this machine.',
+        remediation: [
+          'Check the Ethernet / EtherCON cable and USB-C LAN dongle seating on this laptop.',
+          'Confirm the link LED on the switch port lights up.',
+        ],
+        affectedIps: [iface.address],
+      });
+    }
+
     if (iface.isLinkLocal) {
       findings.push({
         id: 'adapter-link-local',
@@ -274,7 +292,7 @@ export function evaluateDiagnostics(input: DiagnosticsInput): DiagnosticsOutput 
     }
   }
 
-  const offlineDevices = devices.filter((d) => !d.isSelf && (!d.online || d.danteOffline));
+  const offlineDevices = adapterOffline ? [] : devices.filter((d) => !d.isSelf && (!d.online || d.danteOffline));
   for (const d of offlineDevices) {
     findings.push({
       id: `device-offline-${d.ip}`,
@@ -369,30 +387,32 @@ export function evaluateDiagnostics(input: DiagnosticsInput): DiagnosticsOutput 
     }
   }
 
-  for (const flow of artnetFlows.filter((f) => !f.active)) {
-    findings.push({
-      id: `lighting-artnet-stopped-${flow.src}-${flow.universe}`,
-      category: 'lighting',
-      severity: liveMode ? 'problem' : 'warn',
-      title: `Art-Net universe ${flow.universe} from ${deviceName(flow.src)} stopped`,
-      summary: `No ArtDMX packets received for universe ${flow.universe} from ${flow.src} in the last 3 seconds.`,
-      why: 'A lighting universe that was actively transmitting has gone silent.',
-      remediation: ['Verify the console or media server is still outputting DMX on this universe.'],
-      affectedIps: [flow.src],
-    });
-  }
+  if (!adapterOffline) {
+    for (const flow of artnetFlows.filter((f) => !f.active)) {
+      findings.push({
+        id: `lighting-artnet-stopped-${flow.src}-${flow.universe}`,
+        category: 'lighting',
+        severity: liveMode ? 'problem' : 'warn',
+        title: `Art-Net universe ${flow.universe} from ${deviceName(flow.src)} stopped`,
+        summary: `No ArtDMX packets received for universe ${flow.universe} from ${flow.src} in the last 3 seconds.`,
+        why: 'A lighting universe that was actively transmitting has gone silent.',
+        remediation: ['Verify the console or media server is still outputting DMX on this universe.'],
+        affectedIps: [flow.src],
+      });
+    }
 
-  for (const flow of sacnFlows.filter((f) => !f.active)) {
-    findings.push({
-      id: `lighting-sacn-stopped-${flow.cid}-${flow.universe}`,
-      category: 'lighting',
-      severity: liveMode ? 'problem' : 'warn',
-      title: `sACN universe ${flow.universe} from ${flow.name || deviceName(flow.src)} stopped`,
-      summary: `No E1.31 packets received for universe ${flow.universe} in the last 3 seconds.`,
-      why: 'An active sACN universe stopped transmitting.',
-      remediation: ['Verify sACN output on the console and IGMP multicast forwarding on the switch.'],
-      affectedIps: [flow.src],
-    });
+    for (const flow of sacnFlows.filter((f) => !f.active && !f.terminated)) {
+      findings.push({
+        id: `lighting-sacn-stopped-${flow.cid}-${flow.universe}`,
+        category: 'lighting',
+        severity: liveMode ? 'problem' : 'warn',
+        title: `sACN universe ${flow.universe} from ${flow.name || deviceName(flow.src)} stopped`,
+        summary: `No E1.31 packets received for universe ${flow.universe} in the last 3 seconds.`,
+        why: 'An active sACN universe stopped transmitting.',
+        remediation: ['Verify sACN output on the console and IGMP multicast forwarding on the switch.'],
+        affectedIps: [flow.src],
+      });
+    }
   }
 
   for (const dev of devices) {
@@ -462,7 +482,16 @@ export function evaluateDiagnostics(input: DiagnosticsInput): DiagnosticsOutput 
     }
   }
 
-  if (danteDevices.length > 0 && v1Clocks.length === 0 && v2Clocks.length === 0) {
+  const ptpPortListening = portChecks.some(
+    (p) => (p.port === 319 || p.port === 320) && p.status === 'free',
+  );
+  if (
+    !adapterOffline &&
+    ptpPortListening &&
+    danteDevices.length > 0 &&
+    v1Clocks.length === 0 &&
+    v2Clocks.length === 0
+  ) {
     findings.push({
       id: 'sound-no-ptp',
       category: 'sound',
@@ -474,17 +503,19 @@ export function evaluateDiagnostics(input: DiagnosticsInput): DiagnosticsOutput 
     });
   }
 
-  for (const stoppedClock of ptpClocks.filter((c) => c.stopped)) {
-    findings.push({
-      id: `sound-ptp-stopped-${stoppedClock.version}-${stoppedClock.src}`,
-      category: 'sound',
-      severity: liveMode ? 'problem' : 'warn',
-      title: `PTPv${stoppedClock.version} clock from ${deviceName(stoppedClock.src)} stopped`,
-      summary: `No PTP Sync/Announce packets received from ${stoppedClock.src} in the last 5 seconds.`,
-      why: 'Audio clock leader loss can mute or glitch Dante/AES67 audio.',
-      remediation: ['Inspect the clock leader device and its switch link immediately.'],
-      affectedIps: [stoppedClock.src],
-    });
+  if (!adapterOffline) {
+    for (const stoppedClock of ptpClocks.filter((c) => c.stopped)) {
+      findings.push({
+        id: `sound-ptp-stopped-${stoppedClock.version}-${stoppedClock.domain}-${stoppedClock.src}`,
+        category: 'sound',
+        severity: liveMode ? 'problem' : 'warn',
+        title: `PTPv${stoppedClock.version} clock from ${deviceName(stoppedClock.src)} stopped`,
+        summary: `No PTP Sync/Announce packets received from ${stoppedClock.src} in the last 5 seconds.`,
+        why: 'Audio clock leader loss can mute or glitch Dante/AES67 audio.',
+        remediation: ['Inspect the clock leader device and its switch link immediately.'],
+        affectedIps: [stoppedClock.src],
+      });
+    }
   }
 
   // 5. Timecode (MTC, LTC, Art-Net TC)
@@ -505,7 +536,7 @@ export function evaluateDiagnostics(input: DiagnosticsInput): DiagnosticsOutput 
     }
   }
 
-  if (timecode?.ltc) {
+  if (timecode?.ltc?.enabled) {
     const ltc = timecode.ltc;
     if (ltc.running && ltc.fps) {
       activeRates.add(String(ltc.fps));
@@ -567,10 +598,10 @@ export function evaluateDiagnostics(input: DiagnosticsInput): DiagnosticsOutput 
     findings.push({
       id: `control-osc-stopped-${flow.src}-${flow.port}`,
       category: 'control',
-      severity: 'warn',
-      title: `OSC from ${deviceName(flow.src)} (UDP ${flow.port}) stopped`,
+      severity: 'info',
+      title: `OSC from ${deviceName(flow.src)} (UDP ${flow.port}) idle`,
       summary: `No OSC packets received from ${flow.src} on port ${flow.port} in the last 3 seconds.`,
-      why: 'Note that OSC is often bursty (only sent when cues trigger), so quiet OSC may be normal.',
+      why: 'OSC is typically bursty (only sent when cues trigger), so quiet OSC between cues is normal.',
       remediation: ['Send a test OSC message from the controller if continuous heartbeat is expected.'],
       affectedIps: [flow.src],
     });
@@ -579,16 +610,18 @@ export function evaluateDiagnostics(input: DiagnosticsInput): DiagnosticsOutput 
   // 7. Managed Switches (SNMP)
   for (const sw of switches) {
     if (!sw.ok) {
-      findings.push({
-        id: `switch-unreachable-${sw.ip}`,
-        category: 'switches',
-        severity: 'warn',
-        title: `SNMP switch unreachable: ${sw.name || sw.ip}`,
-        summary: sw.error || `Cannot poll ${sw.ip} over SNMP v2c.`,
-        why: 'Switch port health, link speed, and PoE monitoring are unavailable for this switch.',
-        remediation: ['Verify SNMP v2c read community and management IP reachability.'],
-        affectedIps: [sw.ip],
-      });
+      if (!adapterOffline) {
+        findings.push({
+          id: `switch-unreachable-${sw.ip}`,
+          category: 'switches',
+          severity: 'warn',
+          title: `SNMP switch unreachable: ${sw.name || sw.ip}`,
+          summary: sw.error || `Cannot poll ${sw.ip} over SNMP v2c.`,
+          why: 'Switch port health, link speed, and PoE monitoring are unavailable for this switch.',
+          remediation: ['Verify SNMP v2c read community and management IP reachability.'],
+          affectedIps: [sw.ip],
+        });
+      }
       continue;
     }
 

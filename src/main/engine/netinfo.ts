@@ -7,6 +7,7 @@ export interface ArpEntry {
   ip: string;
   mac: string;
   interfaceIp?: string;
+  interfaceName?: string;
 }
 
 export interface SweepPlan {
@@ -64,6 +65,9 @@ export function ipToInt(ip: string): number {
   }
   let acc = 0;
   for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) {
+      throw new Error(`Invalid IPv4 octet in ${ip}`);
+    }
     const num = Number(part);
     if (!Number.isInteger(num) || num < 0 || num > 255) {
       throw new Error(`Invalid IPv4 octet in ${ip}`);
@@ -90,6 +94,17 @@ export function isValidIpv4(ip: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function isLoopbackIp(ip: string): boolean {
+  if (!isValidIpv4(ip)) return false;
+  return Number(ip.trim().split('.')[0]) === 127;
+}
+
+export function isUsablePeerIpv4(ip: string): boolean {
+  if (!isValidIpv4(ip)) return false;
+  const first = Number(ip.trim().split('.')[0]);
+  return first >= 1 && first < 224 && first !== 127;
 }
 
 export function maskToPrefix(netmask: string): number {
@@ -231,7 +246,9 @@ async function getMacHardwarePorts(): Promise<Record<string, string>> {
       map[devMatch[1].trim()] = currentPort;
     }
   }
-  macPortMapCache = map;
+  if (Object.keys(map).length > 0) {
+    macPortMapCache = map;
+  }
   return map;
 }
 
@@ -403,22 +420,28 @@ export function parseArpOutput(stdout: string): ArpEntry[] {
     const line = rawLine.trim();
     if (!line) continue;
 
-    // Windows section header: "Interface: 192.168.1.50 --- 0xc"
-    const ifaceMatch = line.match(/^Interface:\s*(\d{1,3}(?:\.\d{1,3}){3})\s+---/i);
-    if (ifaceMatch) {
+    // Windows section header (any OS locale, e.g. "Interface: 192.168.1.50 --- 0xc" or "Schnittstelle: ...")
+    const ifaceMatch = line.match(/^[^:]+:\s*(\d{1,3}(?:\.\d{1,3}){3})\s+---/i);
+    if (ifaceMatch && isValidIpv4(ifaceMatch[1])) {
       currentIfaceIp = ifaceMatch[1];
       continue;
     }
 
     // Unix format: "? (192.168.1.1) at aa:bb:cc:dd:ee:ff [ether] on en0"
-    const unixMatch = line.match(/\((\d{1,3}(?:\.\d{1,3}){3})\)\s+at\s+([0-9a-f]{1,2}(?::[0-9a-f]{1,2}){5})/i);
+    const unixMatch = line.match(
+      /\((\d{1,3}(?:\.\d{1,3}){3})\)\s+at\s+([0-9a-f]{1,2}(?::[0-9a-f]{1,2}){5})(?:.*?\bon\s+(\S+))?/i,
+    );
     if (unixMatch) {
       const mac = normalizeMac(unixMatch[2]);
       if (mac) {
         const key = `${unixMatch[1]}|${mac}`;
         if (!seenPairs.has(key)) {
           seenPairs.add(key);
-          entries.push({ ip: unixMatch[1], mac });
+          entries.push({
+            ip: unixMatch[1],
+            mac,
+            interfaceName: unixMatch[3] || undefined,
+          });
         }
       }
       continue;

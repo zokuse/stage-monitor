@@ -9,12 +9,12 @@ export interface DeviceClassification {
 
 const RX = {
   consoleName:
-    /grand ?ma|\bma3\b|\bma2\b|onpc|titan|avolites|chamsys|magicq|hog|eos|ion|onyx|obsidian|quartz|tiger|arena|sapphire|diamond|vista|emerald/i,
+    /grand ?ma|\bma3\b|\bma2\b|onpc|titan|avolites|chamsys|magicq|hog|eos|\bion\b|onyx|obsidian|quartz|tiger|arena|sapphire|diamond|vista|emerald/i,
   laptopConsole:
     /onpc|on pc|titan (mobile|go|pc)|magicq pc|hog ?pc|nomad|onyx pc|pc suite|mobile|laptop/i,
   media:
-    /resolume|arena|avenue|madmapper|touch ?designer|millumin|disguise|d3|watchout|pixera|qlab|hippotizer|catalyst|mbox|ventuz|notch|propresenter|playbackpro|ndi/i,
-  led: /led|novastar|brompton|colorlight|linsn|nova|tessera|vx4|mctrl|kinet/i,
+    /resolume|arena|avenue|madmapper|touch ?designer|millumin|disguise|\bd3\b|watchout|pixera|qlab|hippotizer|catalyst|mbox|ventuz|notch|propresenter|playbackpro|\bndi\b/i,
+  led: /\bled\b|\bnovastar\b|\bbrompton\b|\bcolorlight\b|\blinsn\b|\btessera\b|\bvx4\b|\bmctrl\b|\bkinet\b/i,
   switchVendor:
     /d-?link|netgear|cisco|tp-?link|ubiquiti|luminex|mikrotik|aruba|juniper|zyxel|allied telesis|hewlett packard enterprise|h3c|extreme/i,
   laptopVendor:
@@ -25,7 +25,6 @@ const RX = {
     /enttec|dmxking|swisson|pathway|elation|showtec|chauvet|artistic licence|luminex|lumen radio|lumenradio|wireless solution|city theatrical|sirs-e|e:cue|ecue|madrix/i,
   audioVendor:
     /yamaha|allen ?& ?heath|digico|soundcraft|midas|behringer|music tribe|avid|shure|sennheiser|focusrite|rme|motu|presonus|antelope|klang|lawo|studer|calrec|wheatstone|solid state logic|\bssl\b|directout|ferrofish/i,
-  dante: /audinate/i,
   ampVendor:
     /powersoft|lab\.?gruppen|crown|d&b|d ?& ?b audiotechnik|l-acoustics|crest|qsc|dynacord|meyer|outline|nexo|k-array/i,
   projectorVendor:
@@ -94,6 +93,55 @@ export function classifyDevice(
     };
   }
 
+  // Network switches & routers (explicit switch models first; generic switch/gateway only when
+  // not already identifying as lighting DMX/Art-Net/sACN/Dante/QLab/NDI hardware)
+  const explicitSwitchModel = /\b(gigacore|m4250|cbs350|dgs-\w+|tl-sg\w*)\b/i.test(allText);
+  const looksNonSwitchMediaOrLighting = Boolean(
+    d.artnet ||
+      d.seenBy.sacn ||
+      d.seenBy.kinet ||
+      d.dante ||
+      d.seenBy.ptp ||
+      d.seenBy.sap ||
+      d.seenBy.ravenna ||
+      d.qlab ||
+      (d.ndi && d.ndi.length > 0) ||
+      RX.ampVendor.test(allText) ||
+      RX.projectorVendor.test(allText),
+  );
+  if (
+    explicitSwitchModel ||
+    (!looksNonSwitchMediaOrLighting &&
+      (d.seenBy.snmp ||
+        RX.switchVendor.test(d.vendor || '') ||
+        /\bswitch\b/i.test(allText) ||
+        RX.router.test(allText)))
+  ) {
+    return {
+      kind: 'switch',
+      department: 'network',
+      displayName: d.label || d.snmpName || d.hostName || brand || d.ip,
+      brand,
+    };
+  }
+
+  // Video / Media (check explicit media apps before lighting consoles so Resolume Arena -> media)
+  if (
+    d.artnet?.style === 'media' ||
+    d.qlab ||
+    (d.ndi && d.ndi.length > 0) ||
+    /resolume|avenue|madmapper|touch ?designer|millumin|disguise|\bd3\b|watchout|pixera|hippotizer|catalyst|mbox|ventuz|notch|propresenter|playbackpro/i.test(
+      allText,
+    )
+  ) {
+    return {
+      kind: 'media',
+      department: 'video',
+      displayName: d.label || d.qlab || d.ndi?.[0] || d.artnet?.shortName || d.hostName || brand || d.ip,
+      brand,
+    };
+  }
+
   // Lighting
   if (d.artnet?.style === 'console' || RX.consoleName.test(artName) || RX.consoleVendor.test(d.vendor || '')) {
     const onLaptop = RX.laptopConsole.test(allText) || RX.laptopVendor.test(d.vendor || '');
@@ -105,11 +153,11 @@ export function classifyDevice(
     };
   }
 
-  if (d.artnet?.style === 'media' || d.qlab || (d.ndi && d.ndi.length > 0) || RX.media.test(allText)) {
+  if (RX.media.test(allText)) {
     return {
       kind: 'media',
       department: 'video',
-      displayName: d.label || d.qlab || d.ndi?.[0] || d.artnet?.shortName || d.hostName || brand || d.ip,
+      displayName: d.label || d.artnet?.shortName || d.hostName || brand || d.ip,
       brand,
     };
   }
@@ -142,7 +190,14 @@ export function classifyDevice(
   }
 
   // Sound
-  if (d.dante || d.seenBy.ptp || d.seenBy.sap || d.seenBy.ravenna || RX.audioVendor.test(allText)) {
+  if (
+    d.dante ||
+    d.seenBy.ptp ||
+    d.seenBy.sap ||
+    d.seenBy.ravenna ||
+    RX.audioVendor.test(allText) ||
+    RX.ampVendor.test(allText)
+  ) {
     const isAmp = RX.ampVendor.test(allText);
     const isConsole = /console|desk|cl\d|ql\d|rivage|pm\d|sq-?\d|dlive|avant|quantum|sd\d|x32|m32|wing|vi\d/i.test(
       allText,
@@ -161,21 +216,6 @@ export function classifyDevice(
       kind: 'projector',
       department: 'video',
       displayName: d.label || d.hostName || brand || d.ip,
-      brand,
-    };
-  }
-
-  // Network switches & routers
-  if (
-    d.seenBy.snmp ||
-    RX.switchVendor.test(d.vendor || '') ||
-    /switch|gigacore|m4250|cbs350|dgs-|tl-sg/i.test(allText) ||
-    RX.router.test(allText)
-  ) {
-    return {
-      kind: 'switch',
-      department: 'network',
-      displayName: d.label || d.snmpName || d.hostName || brand || d.ip,
       brand,
     };
   }

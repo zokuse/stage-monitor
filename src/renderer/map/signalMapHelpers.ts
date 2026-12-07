@@ -218,8 +218,12 @@ export function buildMapCards(snap: MonitorSnapshot, layout?: ShowLayout): MapCa
       statusSeverity = merging ? 'warn' : 'ok';
       statusText = merging ? 'Merging DMX' : `Art-Net ${d.artnet.style}`;
     } else if (d.isSelf) {
-      statusSeverity = 'ok';
-      statusText = snap.iface ? `${snap.iface.label} · Monitor` : 'This Computer';
+      statusSeverity = snap.adapterOffline ? 'problem' : 'ok';
+      statusText = snap.adapterOffline
+        ? 'Link Lost'
+        : snap.iface
+          ? `${snap.iface.label} · Monitor`
+          : 'This Computer';
     } else if (d.latencyMs !== null) {
       statusText = `Online · ${d.latencyMs} ms`;
     }
@@ -537,20 +541,6 @@ export function deriveSnmpMacEdges(
     }
   }
 
-  for (const a of snap.artTimecode) {
-    if (cardIds.has(a.src) && cardIds.has(`arttc:${a.src}`)) {
-      edges.push({
-        id: `auto-arttc-${a.src}`,
-        fromId: a.src,
-        toId: `arttc:${a.src}`,
-        color: '#34D399',
-        label: `Art-Net TC · ${a.fps} fps`,
-        active: a.age < 3000,
-        kind: 'protocol',
-      });
-    }
-  }
-
   return edges;
 }
 
@@ -761,15 +751,24 @@ function evaluateDmxOutput(
   if (info.device) {
     if (!info.device.online || info.device.danteOffline) return 'bad';
     if (info.device.artnet) {
-      const hasActiveFlows =
-        snap.artnetFlows.some((f) => f.active) || snap.sacnFlows.some((f) => f.active);
+      const activeArtNet = new Set<number>(
+        snap.artnetFlows.filter((f) => f.active).map((f) => f.universe),
+      );
+      const activeSacn = new Set<number>(
+        snap.sacnFlows.filter((f) => f.active).map((f) => f.universe),
+      );
       const ports = info.device.artnet.ports.filter((p) => p.canOutput);
       if (ports.length > 0) {
         const pick = portNum ? [ports[portNum - 1]].filter(Boolean) : ports;
         if (pick.length === 0) return 'idle';
         if (pick.some((p) => p.merging)) return 'warn';
         const anyActive = pick.some((p) => p.outputActive);
-        if (!anyActive && hasActiveFlows) return 'bad';
+        if (
+          !anyActive &&
+          pick.some((p) => (p.outputSacn ? activeSacn.has(p.outUniverse) : activeArtNet.has(p.outUniverse)))
+        ) {
+          return 'bad';
+        }
         return anyActive ? 'ok' : 'idle';
       }
     }
@@ -919,7 +918,7 @@ export function evaluateRackIssues(
   }
 
   const monitorAgeMs = snap.startedAt !== null ? snap.now - snap.startedAt : 0;
-  if (monitorAgeMs > 25000) {
+  if (monitorAgeMs > 25000 && !snap.adapterOffline) {
     for (const r of layout.racks) {
       r.units.forEach((u, idx) => {
         if (!u.linkedIp) return;
@@ -1119,7 +1118,7 @@ export function evaluateBaselineDiff(
   snap: MonitorSnapshot,
   baseline: ShowBaseline | null | undefined,
 ): DiagnosticFinding[] {
-  if (!baseline) return [];
+  if (!baseline || snap.adapterOffline) return [];
   const findings: DiagnosticFinding[] = [];
   const byIp = new Map(snap.devices.map((d) => [d.ip, d]));
   const baselineIps = new Set(baseline.devices.map((b) => b.ip));

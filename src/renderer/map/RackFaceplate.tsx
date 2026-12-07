@@ -21,6 +21,7 @@ interface RackFaceplateProps {
   renameDraft: string;
   onChangeRenameDraft: (val: string) => void;
   onCommitRename: () => void;
+  onCancelRename?: () => void;
   onStartRename: () => void;
   onRackMouseDown: (e: React.MouseEvent) => void;
   onSelectUnit: (e: React.MouseEvent, unitId: string) => void;
@@ -43,6 +44,7 @@ export const RackFaceplate: React.FC<RackFaceplateProps> = React.memo(({
   renameDraft,
   onChangeRenameDraft,
   onCommitRename,
+  onCancelRename,
   onStartRename,
   onRackMouseDown,
   onSelectUnit,
@@ -85,7 +87,10 @@ export const RackFaceplate: React.FC<RackFaceplateProps> = React.memo(({
             onBlur={onCommitRename}
             onKeyDown={(e) => {
               if (e.key === 'Enter') onCommitRename();
-              if (e.key === 'Escape') onCommitRename();
+              if (e.key === 'Escape') {
+                if (onCancelRename) onCancelRename();
+                else onCommitRename();
+              }
             }}
           />
         ) : (

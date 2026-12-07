@@ -33,8 +33,12 @@ import { evaluateDiagnostics } from './diagnostics';
 import {
   hostsAroundForAddress,
   isLocallyAdministeredMac,
+  isLoopbackIp,
+  isUsablePeerIpv4,
+  isValidIpv4,
   listInterfaces,
   lookupVendor,
+  normalizeMac,
   pingOnce,
   pingSweep,
   readArp,
@@ -78,7 +82,7 @@ const OTHER_MDNS_SERVICES = [
   '_ravenna_session._sub._rtsp._tcp.local',
 ];
 const MDNS_SERVICE_RX =
-  /\._(netaudio-[a-z]+|apple-midi|osc)\._udp\.local$|\._(ndi|qlab)\._tcp\.local$|_ravenna_session\._sub\._rtsp\._tcp\.local$/;
+  /(?:^|\.)_(netaudio-[a-z]+|apple-midi|osc)\._udp\.local$|(?:^|\.)_(ndi|qlab)\._tcp\.local$|_ravenna_session\._sub\._rtsp\._tcp\.local$/;
 
 interface ProtocolCatalogEntry {
   key: string;
@@ -125,17 +129,18 @@ interface InternalDevice extends Omit<DiscoveredDevice, 'department' | 'kind' | 
   nameTries?: number;
   snmpAt?: number;
   snmpTries?: number;
-  probeMiss?: number;
-  probeLost?: boolean;
   probeHistory?: Array<number | null>;
 }
 
 export class NetworkMonitor extends EventEmitter {
   private running = false;
+  private sessionGen = 0;
+  private abortedControllers = new WeakSet<AbortController>();
   private startedAt: number | null = null;
   private iface: NetworkInterfaceInfo | null = null;
   private allInterfaces: NetworkInterfaceInfo[] = [];
   private localIps = new Set<string>();
+  private localMacs = new Set<string>();
   private devices = new Map<string, InternalDevice>();
   private scan: ScanMeta | null = null;
   private events: EngineEvent[] = [];
@@ -145,10 +150,19 @@ export class NetworkMonitor extends EventEmitter {
   private sockets: Socket[] = [];
   private artSock: Socket | null = null;
   private sacnSock: Socket | null = null;
+  private ptpSocks: Socket[] = [];
+  private psnSock: Socket | null = null;
+  private citpSock: Socket | null = null;
+  private sapSock: Socket | null = null;
   private mdns: ReturnType<typeof mdnsFactory> | null = null;
-  private mdnsInstances = new Map<string, { service: string; target?: string; port?: number; txt?: Record<string, string> }>();
-  private mdnsHosts = new Map<string, string>();
+  private mdnsInstances = new Map<
+    string,
+    { service: string; target?: string; port?: number; txt?: Record<string, string>; lastSeen: number }
+  >();
+  private mdnsHosts = new Map<string, { ip: string; lastSeen: number }>();
+  private sacnDesiredUniverses = new Set<number>();
   private sacnJoined = new Set<number>();
+  private multicastRetryTimer: NodeJS.Timeout | null = null;
   private oscPorts: number[] = [...DEFAULT_OSC_PORTS];
   private sacnUniverseLimit = 256;
 
@@ -177,6 +191,7 @@ export class NetworkMonitor extends EventEmitter {
   private probeBusy = false;
   private sweepBusy = false;
   private namesBusy = false;
+  private ifaceBusy = false;
   private adapterOffline = false;
   private eventSeq = 0;
 
@@ -348,14 +363,53 @@ export class NetworkMonitor extends EventEmitter {
     this.sapStreams.clear();
     this.mdnsInstances.clear();
     this.mdnsHosts.clear();
+    this.sacnDesiredUniverses.clear();
     this.sacnJoined.clear();
     this.artSock = null;
     this.sacnSock = null;
+    this.ptpSocks = [];
+    this.psnSock = null;
+    this.citpSock = null;
+    this.sapSock = null;
     this.prevArtCounts.clear();
     this.prevSacnCounts.clear();
     this.prevOscCounts.clear();
+    this.ifaceBusy = false;
     this.adapterOffline = false;
     this.unsubscribeDmx();
+  }
+
+  private refreshLocalIdentities(interfaces: NetworkInterfaceInfo[]): void {
+    const ips = new Set<string>();
+    const macs = new Set<string>();
+    for (const i of interfaces) {
+      ips.add(i.address);
+      for (const sub of i.extraSubnets) ips.add(sub.address);
+      const norm = normalizeMac(i.mac);
+      if (norm) macs.add(norm);
+    }
+    this.localIps = ips;
+    this.localMacs = macs;
+  }
+
+  private normalizePeerIp(rawIp: string): string | null {
+    if (!rawIp || !isValidIpv4(rawIp)) return null;
+    if (isLoopbackIp(rawIp) || this.localIps.has(rawIp)) {
+      return this.iface ? this.iface.address : null;
+    }
+    if (!isUsablePeerIpv4(rawIp)) return null;
+    return rawIp;
+  }
+
+  private normalizePayloadIp(payloadIp: string, rinfoAddr: string): string | null {
+    const senderLocal = isLoopbackIp(rinfoAddr) || this.localIps.has(rinfoAddr);
+    if (payloadIp && payloadIp !== '0.0.0.0' && isValidIpv4(payloadIp)) {
+      if (isLoopbackIp(payloadIp) || this.localIps.has(payloadIp)) {
+        return senderLocal && this.iface ? this.iface.address : this.normalizePeerIp(rinfoAddr);
+      }
+      if (isUsablePeerIpv4(payloadIp)) return payloadIp;
+    }
+    return this.normalizePeerIp(rinfoAddr);
   }
 
   public async start(
@@ -363,11 +417,16 @@ export class NetworkMonitor extends EventEmitter {
     options?: CheckOptions,
   ): Promise<{ ok: boolean; iface?: NetworkInterfaceInfo; error?: string }> {
     await this.stop();
+    const gen = ++this.sessionGen;
     this.resetRuntimeState();
+    this.switchWatch.resetData();
 
     const interfaces = await listInterfaces();
+    if (this.sessionGen !== gen) {
+      return { ok: false, error: 'Monitor start superseded.' };
+    }
     this.allInterfaces = interfaces;
-    this.localIps = new Set(interfaces.map((i) => i.address));
+    this.refreshLocalIdentities(interfaces);
 
     const selected =
       interfaces.find((i) => i.name === ifaceName && !i.isLinkLocal) ||
@@ -394,6 +453,7 @@ export class NetworkMonitor extends EventEmitter {
 
     this.ensureSelfDevice(selected);
     this.openListeners();
+    this.switchWatch.start();
 
     this.timers.push(setInterval(() => this.sendArtPoll(), 2500));
     this.timers.push(setInterval(() => this.queryMdns(), 3000));
@@ -401,11 +461,12 @@ export class NetworkMonitor extends EventEmitter {
     this.timers.push(setInterval(() => void this.pollArp(), 15000));
     this.timers.push(setInterval(() => void this.probeDevices(), PROBE_INTERVAL_MS));
     this.timers.push(setInterval(() => void this.readSnmpNames(), 30000));
-    this.timers.push(setInterval(() => void this.refreshInterfaces(), 12000));
+    this.timers.push(setInterval(() => void this.refreshInterfaces(), 1500));
     this.timers.push(
       setInterval(() => {
+        if (this.adapterOffline) return;
         for (const d of this.devices.values()) {
-          if (d.artnet && !d.mask) {
+          if (d.artnet && !d.mask && !d.isSelf) {
             this.askArtIpProg(d.ip);
           }
         }
@@ -414,7 +475,7 @@ export class NetworkMonitor extends EventEmitter {
 
     this.timeouts.push(
       setTimeout(() => {
-        if (this.running) {
+        if (this.running && !this.adapterOffline) {
           this.sendArtPoll();
           this.queryMdns();
         }
@@ -423,7 +484,7 @@ export class NetworkMonitor extends EventEmitter {
 
     this.timeouts.push(
       setTimeout(() => {
-        if (this.running) {
+        if (this.running && !this.adapterOffline) {
           void this.readSnmpNames();
         }
       }, 6000),
@@ -435,8 +496,13 @@ export class NetworkMonitor extends EventEmitter {
   }
 
   public async stop(): Promise<void> {
+    this.sessionGen++;
     this.cancelCheck();
     this.running = false;
+    if (this.multicastRetryTimer) {
+      clearTimeout(this.multicastRetryTimer);
+      this.multicastRetryTimer = null;
+    }
     for (const t of this.timers) {
       clearInterval(t);
     }
@@ -467,12 +533,14 @@ export class NetworkMonitor extends EventEmitter {
 
   public cancelCheck(): void {
     if (this.checkController) {
+      this.abortedControllers.add(this.checkController);
       this.checkController.abort();
       this.checkController = null;
     }
   }
 
   public setDeviceWatched(ip: string, watched: boolean): boolean {
+    if (!isValidIpv4(ip)) return false;
     if (watched) {
       this.watchedIps.add(ip);
     } else {
@@ -492,7 +560,7 @@ export class NetworkMonitor extends EventEmitter {
 
   public setRackIps(ips: string[]): boolean {
     const next = new Set(
-      (ips || []).filter((ip) => typeof ip === 'string' && /^\d+\.\d+\.\d+\.\d+$/.test(ip)),
+      (ips || []).filter((ip) => typeof ip === 'string' && isValidIpv4(ip)),
     );
     let added = false;
     for (const ip of next) {
@@ -522,7 +590,7 @@ export class NetworkMonitor extends EventEmitter {
 
   public syncShowMeta(watchedIps: string[], deviceLabels: Record<string, string>): void {
     this.watchedIps = new Set(
-      (watchedIps || []).filter((ip) => typeof ip === 'string' && /^\d+\.\d+\.\d+\.\d+$/.test(ip)),
+      (watchedIps || []).filter((ip) => typeof ip === 'string' && isValidIpv4(ip)),
     );
     const nextLabels = new Map<string, string>();
     if (deviceLabels && typeof deviceLabels === 'object') {
@@ -604,13 +672,28 @@ export class NetworkMonitor extends EventEmitter {
     onProgress?: (progress: CheckProgress) => void,
     options?: CheckOptions,
   ): Promise<MonitorSnapshot> {
+    const res = await this.runCheckChecked(onProgress, options);
+    return res.snapshot;
+  }
+
+  public async runCheckChecked(
+    onProgress?: (progress: CheckProgress) => void,
+    options?: CheckOptions,
+  ): Promise<{ snapshot: MonitorSnapshot; canceled: boolean }> {
     if (!this.running || !this.iface) {
       throw new Error('Monitor has not been started');
     }
 
     this.cancelCheck();
+    const gen = this.sessionGen;
     const controller = new AbortController();
     this.checkController = controller;
+
+    const isAborted = () =>
+      this.abortedControllers.has(controller) ||
+      controller.signal.aborted ||
+      !this.running ||
+      this.sessionGen !== gen;
 
     const report = (p: CheckProgress) => onProgress?.(p);
     const startedAt = Date.now();
@@ -618,6 +701,9 @@ export class NetworkMonitor extends EventEmitter {
     // Step 1: Adapter & UDP status
     report({ step: 'adapter', status: 'running', detail: `Checking ${this.iface.label}...` });
     this.allInterfaces = await listInterfaces();
+    if (isAborted()) {
+      return { snapshot: this.snapshot(), canceled: true };
+    }
     const refreshed =
       this.allInterfaces.find(
         (i) => i.name === this.iface?.name && i.address === this.iface?.address,
@@ -705,6 +791,10 @@ export class NetworkMonitor extends EventEmitter {
       detail: `${pingAliveCount} host(s) answered ping`,
     });
 
+    if (isAborted()) {
+      return { snapshot: this.snapshot(), canceled: true };
+    }
+
     // Step 4: ARP, passive protocol collection window & analysis
     report({
       step: 'analyze',
@@ -713,16 +803,42 @@ export class NetworkMonitor extends EventEmitter {
     });
 
     const arpEntries = await readArp();
+    if (isAborted()) {
+      return { snapshot: this.snapshot(), canceled: true };
+    }
     this.mergeArpEntries(arpEntries);
 
-    if (!controller.signal.aborted && this.startedAt) {
+    const abortableWait = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (controller.signal.aborted || ms <= 0) {
+          resolve();
+          return;
+        }
+        const t = setTimeout(() => {
+          controller.signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, ms);
+        const onAbort = () => {
+          clearTimeout(t);
+          resolve();
+        };
+        controller.signal.addEventListener('abort', onAbort, { once: true });
+      });
+
+    if (!isAborted() && this.startedAt) {
       const minListenElapsed = Date.now() - this.startedAt;
       if (minListenElapsed < 4000) {
-        await new Promise((r) => setTimeout(r, 4000 - minListenElapsed));
+        await abortableWait(4000 - minListenElapsed);
       }
-      this.sendArtPoll();
-      this.queryMdns();
-      await new Promise((r) => setTimeout(r, 800));
+      if (!isAborted()) {
+        this.sendArtPoll();
+        this.queryMdns();
+        await abortableWait(800);
+      }
+    }
+
+    if (isAborted()) {
+      return { snapshot: this.snapshot(), canceled: true };
     }
 
     this.scan = {
@@ -755,7 +871,7 @@ export class NetworkMonitor extends EventEmitter {
 
     const updatedSnap = this.snapshot();
     this.emit('snapshot', updatedSnap);
-    return updatedSnap;
+    return { snapshot: updatedSnap, canceled: false };
   }
 
   public snapshot(): MonitorSnapshot {
@@ -903,6 +1019,7 @@ export class NetworkMonitor extends EventEmitter {
 
     const diag = evaluateDiagnostics({
       iface: this.iface,
+      adapterOffline: this.adapterOffline,
       allInterfaces: this.allInterfaces,
       devices,
       portChecks,
@@ -922,6 +1039,7 @@ export class NetworkMonitor extends EventEmitter {
       startedAt: this.startedAt,
       now,
       iface: this.iface,
+      adapterOffline: this.adapterOffline,
       allInterfaces: this.allInterfaces,
       devices,
       portChecks,
@@ -966,7 +1084,9 @@ export class NetworkMonitor extends EventEmitter {
 
     for (const pr of PROTOCOL_CATALOG) {
       if (pr.port && pr.listen) {
-        const st = mapSocketStatus(pr.listen[0]);
+        const label =
+          pr.port === 320 && pr.listen.includes('ptp320') ? 'ptp320' : pr.listen[0];
+        const st = mapSocketStatus(label);
         out.push({
           port: pr.port,
           protocol: pr.key,
@@ -1018,7 +1138,11 @@ export class NetworkMonitor extends EventEmitter {
     if (existing) {
       existing.isSelf = true;
       existing.mac = mac;
-      existing.macHistory = mac ? [mac] : [];
+      if (existing.macHistory.length <= 1) {
+        existing.macHistory = mac ? [mac] : [];
+      } else if (mac && !existing.macHistory.includes(mac)) {
+        existing.macHistory.push(mac);
+      }
       existing.vendor = vendor;
       existing.isRandomMac = isRandom;
       existing.onPrimarySubnet = true;
@@ -1055,7 +1179,7 @@ export class NetworkMonitor extends EventEmitter {
 
   private upsertDevice(rawIp: string): InternalDevice {
     const ip =
-      this.iface && rawIp !== this.iface.address && this.localIps.has(rawIp)
+      this.iface && (isLoopbackIp(rawIp) || (rawIp !== this.iface.address && this.localIps.has(rawIp)))
         ? this.iface.address
         : rawIp;
     const now = Date.now();
@@ -1097,6 +1221,19 @@ export class NetworkMonitor extends EventEmitter {
     if (!this.iface) return false;
     if (sameSubnet(ip, this.iface.address, this.iface.netmask)) return true;
     return this.iface.extraSubnets.some((sub) => sameSubnet(ip, sub.address, sub.netmask));
+  }
+
+  private isAllowedMdnsIp(ip: string): boolean {
+    if (this.isOnAnyAdapterSubnet(ip)) return true;
+    // Allow link-local 169.254.x.x (default Dante/AES67 on wired show VLANs when laptop uses static 10.x/192.168.x)
+    // unless a different non-selected adapter is explicitly configured on link-local.
+    if (ip.startsWith('169.254.')) {
+      const ownedByOtherAdapter = this.allInterfaces.some(
+        (other) => other.name !== this.iface?.name && sameSubnet(ip, other.address, other.netmask),
+      );
+      return !ownedByOtherAdapter;
+    }
+    return false;
   }
 
   private openUdpSocket(
@@ -1192,12 +1329,14 @@ export class NetworkMonitor extends EventEmitter {
       this.openUdpSocket(port, `osc${port}`, (msg, r) => {
         const parsed = parseOsc(msg);
         if (!parsed) return;
-        this.recordStat('OSC', r.address, `port ${port}`);
-        const key = `${r.address}|${port}`;
+        const srcIp = this.normalizePeerIp(r.address);
+        if (!srcIp) return;
+        this.recordStat('OSC', srcIp, `port ${port}`);
+        const key = `${srcIp}|${port}`;
         let flow = this.oscFlows.get(key);
         if (!flow) {
           flow = {
-            src: r.address,
+            src: srcIp,
             port,
             rate: 0,
             total: 0,
@@ -1207,7 +1346,7 @@ export class NetworkMonitor extends EventEmitter {
             lastSeen: 0,
           };
           this.oscFlows.set(key, flow);
-          this.log('info', `OSC from ${r.address} on port ${port}`);
+          this.log('info', `OSC from ${srcIp} on port ${port}`);
         }
         if (!flow.addresses.includes(parsed.address)) {
           flow.addresses.unshift(parsed.address);
@@ -1215,29 +1354,31 @@ export class NetworkMonitor extends EventEmitter {
         }
         flow.total++;
         flow.lastSeen = Date.now();
-        this.upsertDevice(r.address).seenBy.osc = true;
+        this.upsertDevice(srcIp).seenBy.osc = true;
       });
     }
 
     // PTP (319 / 320)
     for (const ptpPort of [319, 320]) {
-      this.openUdpSocket(
+      const sock = this.openUdpSocket(
         ptpPort,
         `ptp${ptpPort}`,
         (msg, r) => {
           const parsed = parsePtp(msg);
           if (!parsed) return;
+          const srcIp = this.normalizePeerIp(r.address);
+          if (!srcIp) return;
           const protoName = parsed.version === 1 ? 'Dante clock (PTPv1)' : 'AES67 clock (PTPv2)';
           const opLabel = parsed.isSync ? 'Sync' : parsed.version === 2 && parsed.isAnnounce ? 'Announce' : 'other';
-          this.recordStat(protoName, r.address, opLabel);
+          this.recordStat(protoName, srcIp, opLabel);
           if (!(parsed.isSync || (parsed.version === 2 && parsed.isAnnounce))) return;
-          const key = `${parsed.version}|${parsed.domain}|${r.address}`;
+          const key = `${parsed.version}|${parsed.domain}|${srcIp}`;
           let clock = this.ptpClocks.get(key);
           if (!clock) {
             clock = {
               version: parsed.version,
               domain: parsed.domain,
-              src: r.address,
+              src: srcIp,
               grandmaster: null,
               stopped: false,
               count: 0,
@@ -1245,79 +1386,62 @@ export class NetworkMonitor extends EventEmitter {
               lastSeen: 0,
             };
             this.ptpClocks.set(key, clock);
-            this.log('info', `PTPv${parsed.version} clock leader seen at ${r.address}`);
+            this.log('info', `PTPv${parsed.version} clock leader seen at ${srcIp}`);
           }
           if (parsed.version === 2 && parsed.grandmaster) {
             clock.grandmaster = parsed.grandmaster;
           }
           clock.count++;
           clock.lastSeen = Date.now();
-          this.upsertDevice(r.address).seenBy.ptp = true;
+          this.upsertDevice(srcIp).seenBy.ptp = true;
         },
-        (s) => {
-          for (const g of ['224.0.1.129', '224.0.1.130', '224.0.1.131', '224.0.1.132']) {
-            try {
-              s.addMembership(g, nicIp);
-            } catch {
-              // ignore
-            }
-          }
-        },
+        (s) => this.joinGroups(s, ['224.0.1.129', '224.0.1.130', '224.0.1.131', '224.0.1.132']),
       );
+      this.ptpSocks.push(sock);
     }
 
     // PSN (56565)
-    this.openUdpSocket(
+    this.psnSock = this.openUdpSocket(
       56565,
       'psn',
       (msg, r) => {
         const p = parsePsn(msg);
         if (!p) return;
-        this.recordStat('PSN', r.address, p.type);
-        const cur = this.psnFlows.get(r.address) || { src: r.address, name: null, trackers: 0, last: 0 };
+        const srcIp = this.normalizePeerIp(r.address);
+        if (!srcIp) return;
+        this.recordStat('PSN', srcIp, p.type);
+        const cur = this.psnFlows.get(srcIp) || { src: srcIp, name: null, trackers: 0, last: 0 };
         if (p.systemName) cur.name = p.systemName;
         if (p.trackers) cur.trackers = p.trackers;
         cur.last = Date.now();
-        this.psnFlows.set(r.address, cur);
-        const d = this.upsertDevice(r.address);
+        this.psnFlows.set(srcIp, cur);
+        const d = this.upsertDevice(srcIp);
         d.seenBy.psn = true;
         if (cur.name) d.psnName = cur.name;
       },
-      (s) => {
-        try {
-          s.addMembership('236.10.10.10', nicIp);
-        } catch {
-          // ignore
-        }
-      },
+      (s) => this.joinGroups(s, ['236.10.10.10']),
     );
 
     // CITP (4809)
-    this.openUdpSocket(
+    this.citpSock = this.openUdpSocket(
       4809,
       'citp',
       (msg, r) => {
         const p = parseCitp(msg);
         if (!p) return;
-        this.recordStat('CITP', r.address, p.type === 'ploc' ? 'PINF/PLoc' : p.content);
+        const srcIp = this.normalizePeerIp(r.address);
+        if (!srcIp) return;
+        this.recordStat('CITP', srcIp, p.type === 'ploc' ? 'PINF/PLoc' : p.content);
         if (p.type !== 'ploc') return;
-        if (!this.citpPeers.has(r.address)) {
-          this.log('info', `CITP: ${p.name || 'device'} (${p.kind || 'peer'}) at ${r.address}`);
+        if (!this.citpPeers.has(srcIp)) {
+          this.log('info', `CITP: ${p.name || 'device'} (${p.kind || 'peer'}) at ${srcIp}`);
         }
-        this.citpPeers.set(r.address, { src: r.address, kind: p.kind, name: p.name, state: p.state, last: Date.now() });
-        const d = this.upsertDevice(r.address);
+        this.citpPeers.set(srcIp, { src: srcIp, kind: p.kind, name: p.name, state: p.state, last: Date.now() });
+        const d = this.upsertDevice(srcIp);
         d.seenBy.citp = true;
         d.citp = { kind: p.kind, name: p.name, state: p.state };
       },
-      (s) => {
-        for (const g of ['224.0.0.180', '239.224.0.180']) {
-          try {
-            s.addMembership(g, nicIp);
-          } catch {
-            // ignore
-          }
-        }
-      },
+      (s) => this.joinGroups(s, ['224.0.0.180', '239.224.0.180']),
     );
 
     // KiNET (6038)
@@ -1327,86 +1451,133 @@ export class NetworkMonitor extends EventEmitter {
       (msg, r) => {
         const p = parseKinet(msg);
         if (!p) return;
-        this.recordStat('KiNET', r.address, p.type);
-        const cur = this.kinetFlows.get(r.address) || { src: r.address, types: {}, last: 0 };
+        const srcIp = this.normalizePeerIp(r.address);
+        if (!srcIp) return;
+        this.recordStat('KiNET', srcIp, p.type);
+        const cur = this.kinetFlows.get(srcIp) || { src: srcIp, types: {}, last: 0 };
         cur.types[p.type] = (cur.types[p.type] || 0) + 1;
         cur.last = Date.now();
-        this.kinetFlows.set(r.address, cur);
-        this.upsertDevice(r.address).seenBy.kinet = true;
+        this.kinetFlows.set(srcIp, cur);
+        this.upsertDevice(srcIp).seenBy.kinet = true;
       },
       (s) => s.setBroadcast(true),
     );
 
     // SAP / SDP (9875)
-    this.openUdpSocket(
+    this.sapSock = this.openUdpSocket(
       9875,
       'sap',
       (msg, r) => {
         const p = parseSap(msg);
         if (!p) return;
-        this.recordStat('AES67 / Ravenna (SAP)', r.address, p.deletion ? 'stream removed' : 'stream announced');
-        const key = `${p.origin}|${p.name}`;
+        const senderIp = this.normalizePeerIp(r.address);
+        const originIp = this.normalizePayloadIp(p.origin, r.address) || senderIp;
+        if (!originIp) return;
+        this.recordStat('AES67 / Ravenna (SAP)', senderIp || originIp, p.deletion ? 'stream removed' : 'stream announced');
+        const key = `${originIp}|${p.name}`;
         if (p.deletion) {
           if (this.sapStreams.delete(key)) {
-            this.log('warn', `Audio stream "${p.name}" from ${p.origin} removed`);
+            this.log('warn', `Audio stream "${p.name}" from ${originIp} removed`);
           }
           return;
         }
         if (!this.sapStreams.has(key)) {
-          this.log('info', `Audio stream "${p.name}" from ${p.origin}${p.group ? ` on ${p.group}` : ''}`);
+          this.log('info', `Audio stream "${p.name}" from ${originIp}${p.group ? ` on ${p.group}` : ''}`);
         }
         this.sapStreams.set(key, {
-          origin: p.origin,
+          origin: originIp,
           name: p.name,
           group: p.group,
           port: p.port,
           format: p.format,
           last: Date.now(),
         });
-        this.upsertDevice(p.origin).seenBy.sap = true;
+        this.upsertDevice(originIp).seenBy.sap = true;
       },
-      (s) => {
-        for (const g of ['239.255.255.255', '224.2.127.254']) {
-          try {
-            s.addMembership(g, nicIp);
-          } catch {
-            // ignore
-          }
-        }
-      },
+      (s) => this.joinGroups(s, ['239.255.255.255', '224.2.127.254']),
     );
 
     // mDNS
+    this.openMdns(nicIp);
+  }
+
+  private joinGroups(sock: Socket, groups: string[], nicIp = this.iface?.address): boolean {
+    if (!nicIp) return false;
+    let allJoined = true;
+    for (const g of groups) {
+      try {
+        sock.dropMembership(g, nicIp);
+      } catch {
+        // ignore if not currently joined
+      }
+      try {
+        sock.addMembership(g, nicIp);
+      } catch {
+        allJoined = false;
+      }
+    }
+    return allJoined;
+  }
+
+  private openMdns(nicIp: string): void {
+    if (this.mdns) {
+      try {
+        this.mdns.destroy();
+      } catch {
+        // ignore
+      }
+      this.mdns = null;
+    }
+    delete this.listenErrors.mdns;
+    delete this.listenErrorCodes.mdns;
     try {
       this.mdns = mdnsFactory({ interface: nicIp, reuseAddr: true, loopback: false });
       this.mdns.on('response', (res, rinfo) => {
         this.recordStat('mDNS (Dante, NDI, QLab, MIDI)', rinfo?.address || '');
-        this.onMdnsResponse(res);
+        this.onMdnsResponse(res, rinfo?.address);
       });
       this.mdns.on('error', (err) => {
+        const e = err as NodeJS.ErrnoException;
+        this.listening.mdns = false;
+        this.listenErrorCodes.mdns = e.code || 'ERR';
         this.listenErrors.mdns = err.message;
       });
       this.listening.mdns = true;
     } catch (err) {
+      const e = err as NodeJS.ErrnoException;
+      this.listening.mdns = false;
+      this.listenErrorCodes.mdns = e.code || 'ERR';
       this.listenErrors.mdns = err instanceof Error ? err.message : String(err);
     }
   }
 
-  private joinSacnUniverse(universe: number): void {
-    if (!this.sacnSock || !this.iface || this.sacnJoined.has(universe) || this.sacnJoined.size > 1100) {
-      return;
+  private joinSacnUniverse(universe: number, forceRejoin = false): boolean {
+    this.sacnDesiredUniverses.add(universe);
+    if (!this.sacnSock || !this.iface) return false;
+    if (!forceRejoin && this.sacnJoined.has(universe)) return true;
+    if (!this.sacnJoined.has(universe) && this.sacnJoined.size > 1100) {
+      return false;
     }
     const group = universe === 64214 ? '239.255.250.214' : sacnMulticastGroup(universe);
+    if (forceRejoin) {
+      try {
+        this.sacnSock.dropMembership(group, this.iface.address);
+      } catch {
+        // ignore
+      }
+      this.sacnJoined.delete(universe);
+    }
     try {
       this.sacnSock.addMembership(group, this.iface.address);
       this.sacnJoined.add(universe);
+      return true;
     } catch {
-      // multicast group not joinable on this NIC
+      return false;
     }
   }
 
   private sendArtPoll(): void {
-    if (!this.artSock || !this.listening.artnet || !this.iface) return;
+    if (!this.artSock || !this.listening.artnet || !this.iface || this.adapterOffline) return;
     const poll = buildArtPoll();
     for (const target of ['255.255.255.255', '2.255.255.255', '10.255.255.255']) {
       if (target !== this.iface.broadcast) {
@@ -1417,17 +1588,23 @@ export class NetworkMonitor extends EventEmitter {
         }
       }
     }
-    this.artSock.send(poll, 6454, this.iface.broadcast, (err: NodeJS.ErrnoException | null) => {
-      if (err && /EHOSTUNREACH|ENETUNREACH|EPERM|EACCES|ENOBUFS/.test(err.code || '')) {
-        if (!this.listenErrors.localNetwork) {
-          this.log('problem', `Local network broadcast blocked (${err.code})`);
+    try {
+      this.artSock.send(poll, 6454, this.iface.broadcast, (err: NodeJS.ErrnoException | null) => {
+        if (err && /EHOSTUNREACH|ENETUNREACH|EPERM|EACCES|ENOBUFS/.test(err.code || '')) {
+          if (!this.listenErrors.localNetwork) {
+            this.log('problem', `Local network broadcast blocked (${err.code})`);
+          }
+          this.listenErrors.localNetwork = err.code || err.message;
+          if (this.scan) this.scan.broadcastBlocked = this.listenErrors.localNetwork;
+        } else if (!err && this.listenErrors.localNetwork) {
+          delete this.listenErrors.localNetwork;
+          if (this.scan) this.scan.broadcastBlocked = null;
+          this.log('ok', 'Local network broadcast access is working');
         }
-        this.listenErrors.localNetwork = err.code || err.message;
-      } else if (!err && this.listenErrors.localNetwork) {
-        delete this.listenErrors.localNetwork;
-        this.log('ok', 'Local network broadcast access is working');
-      }
-    });
+      });
+    } catch {
+      // ignore if socket closed mid-tick
+    }
   }
 
   private askArtIpProg(ip: string): void {
@@ -1442,18 +1619,24 @@ export class NetworkMonitor extends EventEmitter {
   private onArtNetPacket(msg: Buffer, rinfo: dgram.RemoteInfo): void {
     const op = artNetOpCode(msg);
     if (op === null) return;
+    const srcIp = this.normalizePeerIp(rinfo.address);
+    if (!srcIp) return;
     const isSelf = Boolean(
-      this.iface && (rinfo.address === this.iface.address || this.localIps.has(rinfo.address)),
+      this.iface &&
+        (srcIp === this.iface.address ||
+          rinfo.address === this.iface.address ||
+          this.localIps.has(rinfo.address) ||
+          isLoopbackIp(rinfo.address)),
     );
     if (!(isSelf && op === 0x2000)) {
-      this.recordStat('Art-Net', rinfo.address, ARTNET_OP_NAMES[op] || `Op 0x${op.toString(16)}`);
+      this.recordStat('Art-Net', srcIp, ARTNET_OP_NAMES[op] || `Op 0x${op.toString(16)}`);
     }
 
     const parsed = parseArtNet(msg);
     if (!parsed || parsed.type === 'other') return;
 
     if (parsed.type === 'poll') {
-      if (!isSelf) this.upsertDevice(rinfo.address).seenBy.artPoll = true;
+      if (!isSelf) this.upsertDevice(srcIp).seenBy.artPoll = true;
       return;
     }
 
@@ -1461,7 +1644,7 @@ export class NetworkMonitor extends EventEmitter {
       const fps = ['24', '25', '29.97 drop', '30'][parsed.tcType] || '30';
       const pad = (n: number) => String(n).padStart(2, '0');
       const tc = `${pad(parsed.hours)}:${pad(parsed.minutes)}:${pad(parsed.seconds)}:${pad(parsed.frames)}`;
-      const dev = this.upsertDevice(rinfo.address);
+      const dev = this.upsertDevice(srcIp);
       dev.seenBy.artTc = true;
       const prev = this.artTimecode.get(dev.ip);
       const isNew = !prev;
@@ -1480,33 +1663,33 @@ export class NetworkMonitor extends EventEmitter {
     }
 
     if (parsed.type === 'nzs') {
-      this.upsertDevice(rinfo.address).seenBy.artnetDmx = true;
+      this.upsertDevice(srcIp).seenBy.artnetDmx = true;
       return;
     }
 
     if (parsed.type === 'address') {
-      if (!isSelf) this.log('warn', `${rinfo.address} sent ArtAddress (remote node configuration change)`);
+      if (!isSelf) this.log('warn', `${srcIp} sent ArtAddress (remote node configuration change)`);
       return;
     }
 
     if (parsed.type === 'ipprog') {
       if (!isSelf && (parsed.command & 0x80) !== 0) {
-        this.log('warn', `${rinfo.address} is reprogramming a node IP address (ArtIpProg)`);
+        this.log('warn', `${srcIp} is reprogramming a node IP address (ArtIpProg)`);
       }
       return;
     }
 
     if (parsed.type === 'diag') {
-      if (parsed.text) this.log('info', `Art-Net diag from ${rinfo.address}: ${parsed.text.slice(0, 120)}`);
+      if (parsed.text) this.log('info', `Art-Net diag from ${srcIp}: ${parsed.text.slice(0, 120)}`);
       return;
     }
 
     if (parsed.type === 'dmx') {
-      const key = `${rinfo.address}|${parsed.universe}`;
+      const key = `${srcIp}|${parsed.universe}`;
       let flow = this.artnetFlows.get(key);
       if (!flow) {
         flow = {
-          src: rinfo.address,
+          src: srcIp,
           universe: parsed.universe,
           rate: 0,
           total: 0,
@@ -1517,7 +1700,7 @@ export class NetworkMonitor extends EventEmitter {
           seqJumps: 0,
         };
         this.artnetFlows.set(key, flow);
-        this.log('info', `Art-Net universe ${parsed.universe} from ${rinfo.address}`);
+        this.log('info', `Art-Net universe ${parsed.universe} from ${srcIp}`);
       }
       if (parsed.sequence && flow.lastSeq !== null && flow.lastSeq !== 0) {
         const expected = flow.lastSeq === 255 ? 1 : flow.lastSeq + 1;
@@ -1528,20 +1711,20 @@ export class NetworkMonitor extends EventEmitter {
       flow.lastSeq = parsed.sequence;
       flow.total++;
       flow.lastSeen = Date.now();
-      this.upsertDevice(rinfo.address).seenBy.artnetDmx = true;
+      this.upsertDevice(srcIp).seenBy.artnetDmx = true;
 
       if (
         this.dmxSub &&
         this.dmxSub.protocol === 'artnet' &&
         this.dmxSub.universe === parsed.universe &&
-        (!this.dmxSub.src || this.dmxSub.src === rinfo.address)
+        (!this.dmxSub.src || this.dmxSub.src === srcIp)
       ) {
         const channels = extractArtNetDmxChannels(msg);
         if (channels) {
           this.pushDmxTap({
             protocol: 'artnet',
             universe: parsed.universe,
-            src: rinfo.address,
+            src: srcIp,
             sequence: parsed.sequence,
             rate: flow.rate,
             channels,
@@ -1553,12 +1736,9 @@ export class NetworkMonitor extends EventEmitter {
     }
 
     if (parsed.type === 'ipprogreply') {
-      const targetIp =
-        /^\d+\.\d+\.\d+\.\d+$/.test(parsed.ip) && parsed.ip !== '0.0.0.0'
-          ? parsed.ip
-          : rinfo.address;
+      const targetIp = this.normalizePayloadIp(parsed.ip, rinfo.address) || srcIp;
       const d = this.upsertDevice(targetIp);
-      if (/^\d+\.\d+\.\d+\.\d+$/.test(parsed.mask) && parsed.mask !== '0.0.0.0') {
+      if (!d.isSelf && isValidIpv4(parsed.mask) && parsed.mask !== '0.0.0.0') {
         d.mask = parsed.mask;
         d.maskSource = 'device';
       }
@@ -1568,13 +1748,15 @@ export class NetworkMonitor extends EventEmitter {
     }
 
     if (parsed.type === 'pollreply') {
-      const ip = parsed.ip && parsed.ip !== '0.0.0.0' ? parsed.ip : rinfo.address;
+      const ip = this.normalizePayloadIp(parsed.ip, rinfo.address) || srcIp;
       const d = this.upsertDevice(ip);
-      if (parsed.mac) {
-        if (!d.macHistory.includes(parsed.mac) && parsed.bindIndex <= 1) {
-          d.macHistory.push(parsed.mac);
-        }
-        d.mac = d.mac || parsed.mac;
+      const artMac = normalizeMac(parsed.mac || '');
+      if (artMac && !d.mac) {
+        // Store software-reported MAC for vendor info only; never push into macHistory
+        // (multi-NIC hosts running grandMA2 onPC etc. often report a secondary NIC MAC here).
+        d.mac = artMac;
+        d.isRandomMac = isLocallyAdministeredMac(artMac);
+        d.vendor = d.isRandomMac ? 'Private / Randomized MAC' : lookupVendor(artMac);
       }
       const portsMap = d.artnetPortsMap || {};
       parsed.ports.forEach((port, idx) => {
@@ -1586,6 +1768,7 @@ export class NetworkMonitor extends EventEmitter {
       const wasOffline = Boolean(d.artnetLastReply && !d.online);
       d.artnetLastReply = Date.now();
       d.online = true;
+      d.missedProbes = 0;
       d.artnet = {
         shortName: parsed.shortName,
         longName: parsed.longName,
@@ -1593,18 +1776,18 @@ export class NetworkMonitor extends EventEmitter {
         style: ARTNET_STYLE_MAP[parsed.style] || 'node',
         oem: parsed.oem,
         esta: parsed.esta,
-        mac: parsed.mac,
+        mac: artMac || parsed.mac,
         ports: Object.values(portsMap),
         lastReply: d.artnetLastReply,
       };
       d.seenBy.artnetReply = true;
 
       if (isNew) {
-        this.log('info', `Found ${parsed.shortName || 'Art-Net device'} at ${ip}`);
-        this.askArtIpProg(ip);
+        this.log('info', `Found ${parsed.shortName || 'Art-Net device'} at ${d.ip}`);
+        this.askArtIpProg(d.ip);
       }
       if (wasOffline) {
-        this.log('ok', `${parsed.shortName || ip} is back online`);
+        this.log('ok', `${parsed.shortName || d.ip} is back online`);
       }
     }
   }
@@ -1612,17 +1795,19 @@ export class NetworkMonitor extends EventEmitter {
   private onSacnPacket(msg: Buffer, rinfo: dgram.RemoteInfo): void {
     const parsed = parseSacn(msg);
     if (!parsed) return;
+    const srcIp = this.normalizePeerIp(rinfo.address);
+    if (!srcIp) return;
 
     if (parsed.type === 'discovery') {
       this.sacnDiscovery.set(parsed.cid, {
-        ip: rinfo.address,
+        ip: srcIp,
         cid: parsed.cid,
         name: parsed.sourceName,
         universes: parsed.universes,
         t: Date.now(),
       });
       parsed.universes.forEach((u) => this.joinSacnUniverse(u));
-      this.upsertDevice(rinfo.address).seenBy.sacn = true;
+      this.upsertDevice(srcIp).seenBy.sacn = true;
       return;
     }
 
@@ -1634,7 +1819,7 @@ export class NetworkMonitor extends EventEmitter {
             ? 'DMX data'
             : `start code ${parsed.startCode}`
         : parsed.type;
-    this.recordStat('sACN', rinfo.address, op);
+    this.recordStat('sACN', srcIp, op);
 
     if (parsed.type !== 'data' || parsed.startCode !== 0) return;
 
@@ -1642,7 +1827,7 @@ export class NetworkMonitor extends EventEmitter {
     let flow = this.sacnFlows.get(key);
     if (!flow) {
       flow = {
-        src: rinfo.address,
+        src: srcIp,
         cid: parsed.cid,
         name: parsed.sourceName,
         universe: parsed.universe,
@@ -1655,17 +1840,17 @@ export class NetworkMonitor extends EventEmitter {
         lastSeen: 0,
       };
       this.sacnFlows.set(key, flow);
-      this.log('info', `sACN universe ${parsed.universe} from ${parsed.sourceName || rinfo.address}`);
+      this.log('info', `sACN universe ${parsed.universe} from ${parsed.sourceName || srcIp}`);
     }
 
     flow.priority = parsed.priority;
     flow.name = parsed.sourceName;
-    flow.src = rinfo.address;
+    flow.src = srcIp;
     flow.total++;
     flow.lastSeen = Date.now();
     flow.terminated = (parsed.options & 0x40) !== 0;
 
-    const d = this.upsertDevice(rinfo.address);
+    const d = this.upsertDevice(srcIp);
     d.seenBy.sacn = true;
     d.sacnName = parsed.sourceName;
 
@@ -1673,14 +1858,16 @@ export class NetworkMonitor extends EventEmitter {
       this.dmxSub &&
       this.dmxSub.protocol === 'sacn' &&
       this.dmxSub.universe === parsed.universe &&
-      (!this.dmxSub.src || this.dmxSub.src === rinfo.address)
+      (!this.dmxSub.src || this.dmxSub.src === srcIp) &&
+      (!this.dmxSub.cid || this.dmxSub.cid === parsed.cid)
     ) {
       const channels = extractSacnDmxChannels(msg);
       if (channels) {
         this.pushDmxTap({
           protocol: 'sacn',
           universe: parsed.universe,
-          src: rinfo.address,
+          src: srcIp,
+          cid: parsed.cid,
           sourceName: parsed.sourceName,
           priority: parsed.priority,
           sequence: parsed.sequence,
@@ -1693,7 +1880,7 @@ export class NetworkMonitor extends EventEmitter {
   }
 
   private queryMdns(): void {
-    if (!this.mdns) return;
+    if (!this.mdns || this.adapterOffline) return;
     try {
       this.mdns.query({
         questions: [...DANTE_MDNS_SERVICES, ...OTHER_MDNS_SERVICES].map((name) => ({
@@ -1724,27 +1911,54 @@ export class NetworkMonitor extends EventEmitter {
     }
   }
 
-  private onMdnsResponse(res: { answers?: Array<{ name: string; type: string; data: unknown }>; additionals?: Array<{ name: string; type: string; data: unknown }> }): void {
+  private onMdnsResponse(
+    res: {
+      answers?: Array<{ name: string; type: string; data: unknown }>;
+      additionals?: Array<{ name: string; type: string; data: unknown }>;
+    },
+    senderAddr?: string,
+  ): void {
+    // Ignore foreign-subnet mDNS packets leaked across unrelated OS adapters
+    if (
+      senderAddr &&
+      isValidIpv4(senderAddr) &&
+      !isLoopbackIp(senderAddr) &&
+      !this.localIps.has(senderAddr) &&
+      this.iface &&
+      !this.isAllowedMdnsIp(senderAddr)
+    ) {
+      return;
+    }
+
+    const now = Date.now();
     const records = [...(res.answers || []), ...(res.additionals || [])];
+    const touchedInstances = new Set<string>();
+    const touchedTargets = new Set<string>();
 
     for (const rec of records) {
       if (rec.type === 'PTR' && MDNS_SERVICE_RX.test(rec.name)) {
         const inst = String(rec.data);
-        if (!this.mdnsInstances.has(inst)) {
-          this.mdnsInstances.set(inst, { service: rec.name });
+        const existing = this.mdnsInstances.get(inst);
+        if (!existing) {
+          this.mdnsInstances.set(inst, { service: rec.name, lastSeen: now });
+        } else {
+          existing.lastSeen = now;
         }
+        touchedInstances.add(inst);
       }
     }
 
     for (const rec of records) {
       if (rec.type === 'PTR' && /\.in-addr\.arpa$/i.test(rec.name)) {
         const ip = rec.name.replace(/\.in-addr\.arpa$/i, '').split('.').reverse().join('.');
+        if (!isUsablePeerIpv4(ip) || !this.isAllowedMdnsIp(ip)) continue;
         const d = this.devices.get(ip);
         if (d && !d.isSelf) {
           d.hostName = String(rec.data).replace(/\.local\.?$/i, '');
         }
       } else if (rec.type === 'A' && /\.local$/i.test(rec.name)) {
         const ip = String(rec.data);
+        if (!isUsablePeerIpv4(ip) || !this.isAllowedMdnsIp(ip)) continue;
         const d = this.devices.get(ip);
         if (d && !d.isSelf && !d.hostName) {
           d.hostName = rec.name.replace(/\.local$/i, '');
@@ -1755,7 +1969,13 @@ export class NetworkMonitor extends EventEmitter {
     for (const rec of records) {
       if (rec.type === 'SRV' && this.mdnsInstances.has(rec.name)) {
         const srv = rec.data as { target?: string; port?: number };
-        Object.assign(this.mdnsInstances.get(rec.name)!, { target: srv.target, port: srv.port });
+        Object.assign(this.mdnsInstances.get(rec.name)!, {
+          target: srv.target,
+          port: srv.port,
+          lastSeen: now,
+        });
+        touchedInstances.add(rec.name);
+        if (srv.target) touchedTargets.add(srv.target);
       } else if (rec.type === 'TXT' && this.mdnsInstances.has(rec.name)) {
         const txt: Record<string, string> = {};
         const items = Array.isArray(rec.data) ? rec.data : [rec.data];
@@ -1764,29 +1984,63 @@ export class NetworkMonitor extends EventEmitter {
           const idx = s.indexOf('=');
           if (idx > 0) txt[s.slice(0, idx)] = s.slice(idx + 1);
         }
-        this.mdnsInstances.get(rec.name)!.txt = txt;
+        const entry = this.mdnsInstances.get(rec.name)!;
+        entry.txt = txt;
+        entry.lastSeen = now;
+        touchedInstances.add(rec.name);
       } else if (rec.type === 'A') {
-        this.mdnsHosts.set(rec.name, String(rec.data));
+        const ip = String(rec.data);
+        if (
+          (isUsablePeerIpv4(ip) && this.isAllowedMdnsIp(ip)) ||
+          this.localIps.has(ip)
+        ) {
+          this.mdnsHosts.set(rec.name, { ip, lastSeen: now });
+          touchedTargets.add(rec.name);
+        }
       }
     }
 
     for (const [inst, info] of this.mdnsInstances) {
-      const ip = info.target ? this.mdnsHosts.get(info.target) : undefined;
-      if (!ip) continue;
-      const d = this.upsertDevice(ip);
+      const instTouched = touchedInstances.has(inst);
+      const targetTouched = Boolean(info.target && touchedTargets.has(info.target));
+      if (!instTouched && !targetTouched) {
+        continue;
+      }
+      const hostEntry = info.target ? this.mdnsHosts.get(info.target) : undefined;
+      if (!hostEntry) continue;
+      if (instTouched) {
+        hostEntry.lastSeen = now;
+      }
+      if (isLoopbackIp(hostEntry.ip)) continue;
+      const resolvedIp = this.normalizePeerIp(hostEntry.ip);
+      if (!resolvedIp || !this.isAllowedMdnsIp(resolvedIp)) continue;
+
+      if (/netaudio/.test(info.service) && !instTouched && this.devices.get(resolvedIp)?.dante) {
+        continue;
+      }
+      const d = this.upsertDevice(resolvedIp);
       const name = inst.split('._')[0];
 
       if (/netaudio/.test(info.service)) {
+        const isChannel = /_netaudio-chan\b/.test(info.service);
         const isNew = !d.dante;
+        const wasOffline = Boolean(d.danteOffline);
+        const preferredName = isChannel
+          ? d.dante?.name || (name.includes('@') ? name.split('@').slice(1).join('@') || name : name)
+          : name;
         d.dante = {
-          name,
+          name: preferredName,
           model: info.txt?.model || info.txt?.model_id || d.dante?.model || null,
           manufacturer: info.txt?.mf || info.txt?.manufacturer || d.dante?.manufacturer || null,
-          lastSeen: Date.now(),
+          lastSeen: now,
         };
         d.seenBy.dante = true;
         d.danteOffline = false;
-        if (isNew) this.log('info', `Dante device ${name} at ${ip}`);
+        if (isNew) {
+          this.log('info', `Dante device ${preferredName} at ${resolvedIp}`);
+        } else if (wasOffline) {
+          this.log('ok', `Dante device ${preferredName} is back`);
+        }
       } else if (/apple-midi/.test(info.service)) {
         d.networkMidi = name;
         d.seenBy.netMidi = true;
@@ -1796,7 +2050,7 @@ export class NetworkMonitor extends EventEmitter {
         d.ndi = d.ndi || [];
         if (!d.ndi.includes(name)) {
           d.ndi.push(name);
-          this.log('info', `NDI source ${name} at ${ip}`);
+          this.log('info', `NDI source ${name} at ${resolvedIp}`);
         }
         d.seenBy.ndi = true;
       } else if (/_qlab\./.test(info.service)) {
@@ -1820,7 +2074,7 @@ export class NetworkMonitor extends EventEmitter {
       prevCounts: Map<string, number>,
       protoName: string,
       describe: (f: T) => string,
-      warnOnly = false,
+      idleSeverity: 'problem' | 'warn' | 'info' = 'problem',
     ) => {
       for (const [k, f] of map.entries()) {
         const prev = prevCounts.get(k) || 0;
@@ -1831,11 +2085,12 @@ export class NetworkMonitor extends EventEmitter {
         }
         prevCounts.set(k, f.total);
 
+        if (this.adapterOffline) continue;
         const stopped = now - f.lastSeen > STOP_AFTER_MS;
         if (stopped && f.active) {
           f.active = false;
           dirty = true;
-          this.log(warnOnly ? 'warn' : 'problem', `${protoName} ${describe(f)} stopped`);
+          this.log(idleSeverity, `${protoName} ${describe(f)} ${idleSeverity === 'info' ? 'idle' : 'stopped'}`);
         } else if (!stopped && !f.active) {
           f.active = true;
           dirty = true;
@@ -1858,46 +2113,60 @@ export class NetworkMonitor extends EventEmitter {
       }
     }
 
+    for (const [k, v] of this.mdnsInstances.entries()) {
+      if (now - v.lastSeen > 300000) {
+        this.mdnsInstances.delete(k);
+      }
+    }
+    for (const [k, v] of this.mdnsHosts.entries()) {
+      if (now - v.lastSeen > 300000) {
+        this.mdnsHosts.delete(k);
+      }
+    }
+
     updateFlowMap(this.artnetFlows, this.prevArtCounts, 'Art-Net', (f) => `universe ${f.universe} from ${f.src}`);
     updateFlowMap(this.sacnFlows, this.prevSacnCounts, 'sACN', (f) => `universe ${f.universe} from ${f.name || f.src}`);
-    updateFlowMap(this.oscFlows, this.prevOscCounts, 'OSC', (f) => `from ${f.src} (port ${f.port})`, true);
+    updateFlowMap(this.oscFlows, this.prevOscCounts, 'OSC', (f) => `from ${f.src} (port ${f.port})`, 'info');
 
-    for (const c of this.ptpClocks.values()) {
-      const stopped = now - c.lastSeen > 5000;
-      if (stopped && !c.stopped) {
-        c.stopped = true;
-        dirty = true;
-        this.log('warn', `PTPv${c.version} clock from ${c.src} stopped`);
-      } else if (!stopped && c.stopped) {
-        c.stopped = false;
-        dirty = true;
-        this.log('ok', `PTPv${c.version} clock from ${c.src} resumed`);
+    if (!this.adapterOffline) {
+      for (const c of this.ptpClocks.values()) {
+        const stopped = now - c.lastSeen > 5000;
+        if (stopped && !c.stopped) {
+          c.stopped = true;
+          dirty = true;
+          this.log('warn', `PTPv${c.version} clock from ${c.src} stopped`);
+        } else if (!stopped && c.stopped) {
+          c.stopped = false;
+          dirty = true;
+          this.log('ok', `PTPv${c.version} clock from ${c.src} resumed`);
+        }
       }
-    }
 
-    for (const a of this.artTimecode.values()) {
-      const stopped = now - a.last >= STOP_AFTER_MS;
-      if (stopped && !a.stopped) {
-        a.stopped = true;
-        dirty = true;
-        this.log('warn', `Art-Net timecode from ${a.src} stopped`);
+      for (const a of this.artTimecode.values()) {
+        const stopped = now - a.last >= STOP_AFTER_MS;
+        if (stopped && !a.stopped) {
+          a.stopped = true;
+          dirty = true;
+          this.log('warn', `Art-Net timecode from ${a.src} stopped`);
+        }
       }
-    }
 
-    for (const d of this.devices.values()) {
-      if (d.artnetLastReply && now - d.artnetLastReply > OFFLINE_AFTER_MS && d.online) {
-        d.online = false;
-        dirty = true;
-        this.log('problem', `${d.artnet?.shortName || d.ip} stopped answering ArtPoll`);
-      }
-      if (d.dante && now - d.dante.lastSeen > DANTE_OFFLINE_MS && !d.danteOffline) {
-        d.danteOffline = true;
-        dirty = true;
-        this.log('problem', `Dante device ${d.dante.name} disappeared`);
-      } else if (d.dante && now - d.dante.lastSeen <= DANTE_OFFLINE_MS && d.danteOffline) {
-        d.danteOffline = false;
-        dirty = true;
-        this.log('ok', `Dante device ${d.dante.name} is back`);
+      for (const d of this.devices.values()) {
+        if (d.isSelf) continue;
+        if (d.artnetLastReply && now - d.artnetLastReply > OFFLINE_AFTER_MS && d.online) {
+          d.online = false;
+          dirty = true;
+          this.log('problem', `${d.artnet?.shortName || d.ip} stopped answering ArtPoll`);
+        }
+        if (d.dante && now - d.dante.lastSeen > DANTE_OFFLINE_MS && !d.danteOffline) {
+          d.danteOffline = true;
+          dirty = true;
+          this.log('problem', `Dante device ${d.dante.name} disappeared`);
+        } else if (d.dante && now - d.dante.lastSeen <= DANTE_OFFLINE_MS && d.danteOffline) {
+          d.danteOffline = false;
+          dirty = true;
+          this.log('ok', `Dante device ${d.dante.name} is back`);
+        }
       }
     }
 
@@ -1930,9 +2199,14 @@ export class NetworkMonitor extends EventEmitter {
 
   private recordPingHit(ip: string, latencyMs: number | null): void {
     const dev = this.upsertDevice(ip);
-    const wasOffline = !dev.online;
+    const waitingArtPoll = Boolean(
+      dev.artnetLastReply && Date.now() - dev.artnetLastReply > OFFLINE_AFTER_MS,
+    );
+    const wasOffline = !dev.online && !waitingArtPoll;
     dev.seenBy.ping = true;
-    dev.online = true;
+    if (!waitingArtPoll) {
+      dev.online = true;
+    }
     dev.missedProbes = 0;
     if (latencyMs !== null) {
       dev.latencyMs = latencyMs;
@@ -1943,36 +2217,50 @@ export class NetworkMonitor extends EventEmitter {
     if (wasOffline) this.log('ok', `${dev.label || ip} is back online`);
   }
 
-  private mergeArpEntries(entries: Array<{ ip: string; mac: string; interfaceIp?: string }>): void {
+  private mergeArpEntries(
+    entries: Array<{ ip: string; mac: string; interfaceIp?: string; interfaceName?: string }>,
+  ): void {
     if (!this.iface) return;
     const allowedInterfaceIps = new Set([
       this.iface.address,
       ...this.iface.extraSubnets.map((s) => s.address),
     ]);
+    const broadcastIps = new Set([
+      this.iface.broadcast,
+      ...this.iface.extraSubnets.map((s) => s.broadcast),
+      '255.255.255.255',
+    ]);
 
     for (const entry of entries) {
       if (entry.interfaceIp && !allowedInterfaceIps.has(entry.interfaceIp)) continue;
-      const firstOctet = Number(entry.ip.split('.')[0]);
-      if (firstOctet >= 224 || entry.ip.endsWith('.255')) continue;
+      if (entry.interfaceName && entry.interfaceName !== this.iface.name) continue;
+      if (entry.ip !== this.iface.address && this.localIps.has(entry.ip)) continue;
+      const ip = this.normalizePeerIp(entry.ip);
+      if (!ip || broadcastIps.has(ip)) continue;
 
-      const dev = this.upsertDevice(entry.ip);
+      const dev = this.upsertDevice(ip);
       dev.seenBy.arp = true;
+      const macLower = entry.mac.toLowerCase();
       if (!dev.macHistory.includes(entry.mac)) {
-        dev.macHistory.push(entry.mac);
-        if (dev.macHistory.length > 1) {
-          this.log('problem', `IP conflict detected on ${entry.ip}: MACs ${dev.macHistory.join(' vs ')}`);
+        // Ignore secondary NIC MACs belonging to this same host on self IP
+        if (!(dev.isSelf && this.localMacs.has(macLower))) {
+          dev.macHistory.push(entry.mac);
+          if (dev.macHistory.length > 1) {
+            this.log('problem', `IP conflict detected on ${ip}: MACs ${dev.macHistory.join(' vs ')}`);
+          }
         }
       }
-      if (!dev.mac) {
+      if (!dev.isSelf && (!dev.mac || dev.mac !== entry.mac)) {
         dev.mac = entry.mac;
-        dev.isRandomMac = isLocallyAdministeredMac(entry.mac);
-        dev.vendor = dev.isRandomMac ? 'Private / Randomized MAC' : lookupVendor(entry.mac);
+        dev.isRandomMac = isLocallyAdministeredMac(dev.mac);
+        dev.vendor = dev.isRandomMac ? 'Private / Randomized MAC' : lookupVendor(dev.mac);
       }
     }
   }
 
   private recordSnmpDevice(ip: string, r: { name: string; descr: string; community?: string }): void {
     const d = this.upsertDevice(ip);
+    const wasOffline = !d.online;
     if (r.name && r.name !== d.snmpName) {
       this.log('ok', `${ip} identified via SNMP as "${r.name}"`);
     }
@@ -1982,9 +2270,8 @@ export class NetworkMonitor extends EventEmitter {
     if (r.community) d.snmpCommunity = r.community;
     d.seenBy.snmp = true;
     d.online = true;
-    d.probeMiss = 0;
-    if (d.probeLost) {
-      d.probeLost = false;
+    d.missedProbes = 0;
+    if (wasOffline) {
       this.log('ok', `${d.snmpName || ip} is answering again`);
     }
   }
@@ -1999,7 +2286,8 @@ export class NetworkMonitor extends EventEmitter {
   }
 
   private async readSnmpNames(): Promise<void> {
-    if (!this.running || this.namesBusy) return;
+    if (!this.running || this.adapterOffline || this.namesBusy) return;
+    const gen = this.sessionGen;
     this.namesBusy = true;
     try {
       const now = Date.now();
@@ -2017,7 +2305,12 @@ export class NetworkMonitor extends EventEmitter {
       await Promise.all(
         todo.map(async (d) => {
           d.snmpAt = Date.now();
-          const hit = await probeSnmpHello(d.ip, undefined, (errIp, err) => this.recordBadSnmp(errIp, err));
+          const hit = await probeSnmpHello(d.ip, undefined, (errIp, err) => {
+            if (this.running && this.sessionGen === gen) {
+              this.recordBadSnmp(errIp, err);
+            }
+          });
+          if (!this.running || this.sessionGen !== gen) return;
           if (hit) {
             this.recordSnmpDevice(d.ip, hit);
           } else {
@@ -2026,25 +2319,28 @@ export class NetworkMonitor extends EventEmitter {
         }),
       );
     } finally {
-      this.namesBusy = false;
+      if (this.sessionGen === gen) this.namesBusy = false;
     }
   }
 
   private async pollArp(): Promise<void> {
-    if (!this.running || this.arpBusy) return;
+    if (!this.running || this.adapterOffline || this.arpBusy) return;
+    const gen = this.sessionGen;
     this.arpBusy = true;
     try {
       const entries = await readArp();
+      if (!this.running || this.sessionGen !== gen) return;
       this.mergeArpEntries(entries);
     } catch {
       // ignore
     } finally {
-      this.arpBusy = false;
+      if (this.sessionGen === gen) this.arpBusy = false;
     }
   }
 
   private async probeDevices(): Promise<void> {
-    if (!this.running || this.probeBusy) return;
+    if (!this.running || this.adapterOffline || this.probeBusy) return;
+    const gen = this.sessionGen;
     this.probeBusy = true;
     try {
       const now = Date.now();
@@ -2080,17 +2376,24 @@ export class NetworkMonitor extends EventEmitter {
       let idx = 0;
 
       const worker = async (): Promise<void> => {
-        while (idx < targets.length && this.running) {
+        while (idx < targets.length && this.running && this.sessionGen === gen && !this.adapterOffline) {
           const ip = targets[idx++];
           const res = await pingOnce(ip, 500);
-          if (!this.running) return;
+          if (!this.running || this.sessionGen !== gen || this.adapterOffline) return;
 
           if (res.alive) {
             const existing = this.devices.get(ip);
-            if (!existing && !this.rackLinkedIps.has(ip)) continue;
+            if (!existing && !this.rackLinkedIps.has(ip) && !this.watchedIps.has(ip)) continue;
             const dev = existing || this.upsertDevice(ip);
-            const recovered = !dev.online;
-            dev.online = true;
+            // If an ArtPoll device timed out on ArtPoll, log latency without flapping online=true
+            // every 3s until ArtPollReply resumes.
+            const waitingArtPoll = Boolean(
+              dev.artnetLastReply && Date.now() - dev.artnetLastReply > OFFLINE_AFTER_MS,
+            );
+            const recovered = !dev.online && !waitingArtPoll;
+            if (!waitingArtPoll) {
+              dev.online = true;
+            }
             dev.missedProbes = 0;
             dev.lastSeen = Date.now();
             if (res.latencyMs !== null) dev.latencyMs = res.latencyMs;
@@ -2123,20 +2426,53 @@ export class NetworkMonitor extends EventEmitter {
         Array.from({ length: Math.min(PROBE_CONCURRENCY, targets.length) }, worker),
       );
 
-      if (stateChanged && this.running) {
+      if (stateChanged && this.running && this.sessionGen === gen) {
         this.emitSnapshot();
       }
     } finally {
-      this.probeBusy = false;
+      if (this.sessionGen === gen) this.probeBusy = false;
     }
   }
 
+  private rejoinAllMulticast(nicIp: string): boolean {
+    let allJoined = true;
+    for (const u of Array.from(this.sacnDesiredUniverses)) {
+      if (!this.joinSacnUniverse(u, true)) allJoined = false;
+    }
+    for (const sock of this.ptpSocks) {
+      if (!this.joinGroups(sock, ['224.0.1.129', '224.0.1.130', '224.0.1.131', '224.0.1.132'], nicIp)) {
+        allJoined = false;
+      }
+    }
+    if (this.psnSock && !this.joinGroups(this.psnSock, ['236.10.10.10'], nicIp)) allJoined = false;
+    if (this.citpSock && !this.joinGroups(this.citpSock, ['224.0.0.180', '239.224.0.180'], nicIp)) allJoined = false;
+    if (this.sapSock && !this.joinGroups(this.sapSock, ['239.255.255.255', '224.2.127.254'], nicIp)) allJoined = false;
+    return allJoined;
+  }
+
+  private bumpRecoveryGraceTimestamps(now: number): void {
+    for (const d of this.devices.values()) {
+      d.lastSeen = now;
+      if (d.artnetLastReply && d.online) d.artnetLastReply = now;
+      if (d.dante && !d.danteOffline) d.dante.lastSeen = now;
+      d.missedProbes = 0;
+    }
+    for (const f of this.artnetFlows.values()) if (f.active) f.lastSeen = now;
+    for (const f of this.sacnFlows.values()) if (f.active) f.lastSeen = now;
+    for (const f of this.oscFlows.values()) if (f.active) f.lastSeen = now;
+    for (const c of this.ptpClocks.values()) if (!c.stopped) c.lastSeen = now;
+    for (const a of this.artTimecode.values()) if (!a.stopped) a.last = now;
+  }
+
   private async refreshInterfaces(): Promise<void> {
-    if (!this.running || !this.iface) return;
+    if (!this.running || !this.iface || this.ifaceBusy) return;
+    const gen = this.sessionGen;
+    this.ifaceBusy = true;
     try {
       const list = await listInterfaces();
+      if (!this.running || this.sessionGen !== gen || !this.iface) return;
       this.allInterfaces = list;
-      this.localIps = new Set(list.map((i) => i.address));
+      this.refreshLocalIdentities(list);
 
       const match =
         list.find((i) => i.name === this.iface?.name && !i.isLinkLocal) ||
@@ -2151,22 +2487,48 @@ export class NetworkMonitor extends EventEmitter {
         return;
       }
 
-      const ipChanged = match.address !== this.iface.address || match.netmask !== this.iface.netmask;
-      if (this.adapterOffline || ipChanged) {
+      const prevIp = this.iface.address;
+      const prevSubKey = JSON.stringify(this.iface.extraSubnets);
+      const nextSubKey = JSON.stringify(match.extraSubnets);
+      const ipChanged = match.address !== prevIp || match.netmask !== this.iface.netmask;
+      const extraChanged = prevSubKey !== nextSubKey;
+      const wasOffline = this.adapterOffline;
+
+      if (wasOffline || ipChanged || extraChanged) {
         this.iface = match;
         this.adapterOffline = false;
-        this.ensureSelfDevice(match);
-        for (const u of Array.from(this.sacnJoined)) {
-          this.sacnJoined.delete(u);
-          this.joinSacnUniverse(u);
+        if (ipChanged && prevIp !== match.address) {
+          this.devices.delete(prevIp);
         }
-        this.sendArtPoll();
-        this.queryMdns();
-        this.log('ok', `Network adapter ${match.label} (${match.address}/${match.prefix}) ready`);
+        this.ensureSelfDevice(match);
+
+        if (wasOffline || ipChanged) {
+          if (wasOffline) {
+            this.bumpRecoveryGraceTimestamps(Date.now());
+          }
+          const joinedOk = this.rejoinAllMulticast(match.address);
+          this.openMdns(match.address);
+          if (!joinedOk && !this.multicastRetryTimer) {
+            this.multicastRetryTimer = setTimeout(() => {
+              this.multicastRetryTimer = null;
+              if (this.running && this.sessionGen === gen && !this.adapterOffline && this.iface) {
+                this.rejoinAllMulticast(this.iface.address);
+                this.openMdns(this.iface.address);
+                this.sendArtPoll();
+                this.queryMdns();
+              }
+            }, 1500);
+          }
+          this.sendArtPoll();
+          this.queryMdns();
+          this.log('ok', `Network adapter ${match.label} (${match.address}/${match.prefix}) ready`);
+        }
         this.emitSnapshot();
       }
     } catch {
       // ignore
+    } finally {
+      if (this.sessionGen === gen) this.ifaceBusy = false;
     }
   }
 }

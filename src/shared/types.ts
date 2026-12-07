@@ -454,6 +454,7 @@ export interface ShowLayout {
   deviceLabels?: Record<string, string>;
   plannedDevices?: PlannedDevice[];
   baseline?: ShowBaseline | null;
+  dismissedWarnings?: string[];
 }
 
 export interface ShowSummary {
@@ -544,12 +545,14 @@ export interface DmxSubscription {
   protocol: DmxProtocol;
   universe: number;
   src?: string;
+  cid?: string;
 }
 
 export interface DmxFrame {
   protocol: DmxProtocol;
   universe: number;
   src: string;
+  cid?: string;
   sourceName?: string;
   priority?: number;
   sequence: number;
@@ -587,6 +590,7 @@ export interface MonitorSnapshot {
   startedAt: number | null;
   now: number;
   iface: NetworkInterfaceInfo | null;
+  adapterOffline?: boolean;
   allInterfaces: NetworkInterfaceInfo[];
   devices: DiscoveredDevice[];
   portChecks: PortCheckResult[];
@@ -629,6 +633,7 @@ export interface ExportResult {
 
 export interface StartCheckResult {
   ok: boolean;
+  canceled?: boolean;
   snapshot?: MonitorSnapshot;
   error?: string;
 }

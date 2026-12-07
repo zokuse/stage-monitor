@@ -365,11 +365,14 @@ function bootstrapMain(): void {
 
   ipcMain.handle('monitor:check', async (_event, options?: CheckOptions) => {
     try {
-      const snapshot = await monitor.runCheck((progress) => {
+      const { snapshot, canceled } = await monitor.runCheckChecked((progress) => {
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('monitor:progress', progress);
         }
       }, options);
+      if (canceled) {
+        return { ok: false, canceled: true, snapshot };
+      }
       return { ok: true, snapshot };
     } catch (err) {
       return {
@@ -419,6 +422,14 @@ function bootstrapMain(): void {
   });
 
   ipcMain.handle('timecode:update', (_event, tc: TimecodeSnapshot) => {
+    if (
+      !tc ||
+      typeof tc !== 'object' ||
+      !Array.isArray(tc.mtc) ||
+      !Array.isArray(tc.midiInputs)
+    ) {
+      return false;
+    }
     monitor.setTimecodeState(tc);
     return true;
   });
@@ -525,9 +536,12 @@ function bootstrapMain(): void {
   ipcMain.handle('dmx:subscribe', (_event, sub: DmxSubscription) => {
     if (!sub || (sub.protocol !== 'artnet' && sub.protocol !== 'sacn')) return false;
     const uni = Number(sub.universe);
-    if (!Number.isInteger(uni) || uni < 0 || uni > 65535) return false;
+    const minUni = sub.protocol === 'sacn' ? 1 : 0;
+    const maxUni = sub.protocol === 'sacn' ? 63999 : 65535;
+    if (!Number.isInteger(uni) || uni < minUni || uni > maxUni) return false;
     const src = typeof sub.src === 'string' && sub.src.trim() ? sub.src.trim() : undefined;
-    monitor.subscribeDmx({ protocol: sub.protocol, universe: uni, src });
+    const cid = typeof sub.cid === 'string' && sub.cid.trim() ? sub.cid.trim() : undefined;
+    monitor.subscribeDmx({ protocol: sub.protocol, universe: uni, src, cid });
     return true;
   });
 

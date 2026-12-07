@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CheckOptions,
   CheckProgress,
   CheckStepId,
   DiagnosticFinding,
+  DiagnosticSeverity,
   DmxSubscription,
   MonitorSnapshot,
   NetworkInterfaceInfo,
@@ -21,7 +22,12 @@ import { SetupView } from './views/SetupView';
 import { ScanningView } from './views/ScanningView';
 import { ResultsView } from './views/ResultsView';
 import { SignalMapView } from './map/SignalMapView';
-import { evaluateBaselineDiff, switchModelSupportsSnmp } from './map/signalMapHelpers';
+import {
+  evaluateBaselineDiff,
+  evaluateRackIssues,
+  switchModelSupportsSnmp,
+} from './map/signalMapHelpers';
+import { partitionDismissibleFindings } from '../shared/alerts';
 import { LiveView } from './views/LiveView';
 import { ShowsView } from './views/ShowsView';
 import { timecodeManager, type AudioInputOption } from './timecode/timecodeManager';
@@ -160,6 +166,11 @@ export const App: React.FC = () => {
   const [audioInputs, setAudioInputs] = useState<AudioInputOption[]>([]);
   const [ltcDeviceId, setLtcDeviceId] = useState('');
   const [ltcChannel, setLtcChannel] = useState(0);
+  const ltcActiveRef = useRef({ deviceId: '', channel: 0 });
+  ltcActiveRef.current = { deviceId: ltcDeviceId, channel: ltcChannel };
+  const ltcReqSeqRef = useRef(0);
+  const scanSeqRef = useRef(0);
+  const monitorOptsRef = useRef<{ oscPorts: string; sacnUniverses: number } | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState | null>(null);
 
   const syncSwitchTargets = useCallback((nextLayout: ShowLayout) => {
@@ -224,6 +235,10 @@ export const App: React.FC = () => {
 
   const refreshShowsAndLayout = useCallback(async () => {
     if (!window.stageMonitor) return;
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
     try {
       const [listRes, loadedLayout] = await Promise.all([
         window.stageMonitor.shows.list(),
@@ -365,12 +380,16 @@ export const App: React.FC = () => {
       return;
     }
     const baseFindings = layout.baseline ? evaluateBaselineDiff(snapshot, layout.baseline) : [];
+    const rackIssues = evaluateRackIssues(snapshot, layout);
     const nextBaseMap = new Map(baseFindings.map((f) => [f.id, f]));
     const curKeys = new Set<string>();
     for (const f of snapshot.findings) {
       if (f.severity === 'problem') curKeys.add(f.id);
     }
     for (const f of baseFindings) {
+      if (f.severity === 'problem') curKeys.add(f.id);
+    }
+    for (const f of rackIssues) {
       if (f.severity === 'problem') curKeys.add(f.id);
     }
     for (const d of snapshot.devices) {
@@ -409,7 +428,7 @@ export const App: React.FC = () => {
     if (hasNewProblem && !alertMuted) {
       playAlertChime('problem');
     }
-  }, [alertMuted, layout.baseline, snapshot]);
+  }, [alertMuted, layout, snapshot]);
 
   const handleLayoutChange = useCallback(
     (nextLayout: ShowLayout) => {
@@ -438,6 +457,9 @@ export const App: React.FC = () => {
 
   const handleChangeLtc = useCallback(
     async (deviceId: string, channel: number) => {
+      const reqSeq = ++ltcReqSeqRef.current;
+      const prevDev = ltcActiveRef.current.deviceId;
+      const prevCh = ltcActiveRef.current.channel;
       setLtcDeviceId(deviceId);
       setLtcChannel(channel);
       if (!deviceId) {
@@ -445,10 +467,29 @@ export const App: React.FC = () => {
       } else {
         try {
           await timecodeManager.startLtc(deviceId, channel);
+          if (reqSeq !== ltcReqSeqRef.current) return;
+          setAudioInputs(await timecodeManager.listAudioInputs());
         } catch (err) {
+          if (reqSeq !== ltcReqSeqRef.current) return;
+          if (prevDev && prevDev !== deviceId) {
+            try {
+              await timecodeManager.startLtc(prevDev, prevCh);
+              if (reqSeq !== ltcReqSeqRef.current) return;
+              setLtcDeviceId(prevDev);
+              setLtcChannel(prevCh);
+            } catch {
+              if (reqSeq !== ltcReqSeqRef.current) return;
+              setLtcDeviceId('');
+              setLtcChannel(0);
+            }
+          } else {
+            setLtcDeviceId('');
+            setLtcChannel(0);
+          }
           showToast(err instanceof Error ? err.message : 'Failed to open audio input');
         }
       }
+      if (reqSeq !== ltcReqSeqRef.current) return;
       const tcSnap = timecodeManager.getSnapshot();
       lastTcJsonRef.current = JSON.stringify(tcSnap);
       setTimecode(tcSnap);
@@ -460,22 +501,40 @@ export const App: React.FC = () => {
   const startCheck = useCallback(
     async (options: CheckOptions) => {
       if (!selectedName) return;
+      const scanSeq = ++scanSeqRef.current;
       setErrorMsg(null);
       setLastOptions(options);
       setSteps(initialSteps());
       setView('scanning');
 
+      const oscKey = JSON.stringify(Array.from(new Set(options.oscPorts || [])).sort((a, b) => a - b));
+      const sacnLimit = Math.max(1, Math.min(1000, Number(options.sacnUniverses) || 256));
+      const sameListenerOpts =
+        monitorOptsRef.current?.oscPorts === oscKey &&
+        monitorOptsRef.current?.sacnUniverses === sacnLimit;
+
       const curSnap = latestSnapshotRef.current;
-      const alreadyOnSameAdapter = Boolean(curSnap?.running && curSnap.iface?.name === selectedName);
+      const alreadyOnSameAdapter = Boolean(
+        curSnap?.running && curSnap.iface?.name === selectedName && sameListenerOpts,
+      );
 
       if (!alreadyOnSameAdapter) {
         timecodeManager.clearArtTimecode();
         const started = await window.stageMonitor.startMonitor(selectedName, options);
         if (!started.ok) {
-          setErrorMsg(started.error || 'Could not start network monitor');
-          setView('setup');
+          monitorOptsRef.current = null;
+          setSnapshot((prev) => {
+            const next = prev ? { ...prev, running: false } : prev;
+            latestSnapshotRef.current = next;
+            return next;
+          });
+          if (scanSeq === scanSeqRef.current) {
+            setErrorMsg(started.error || 'Could not start network monitor');
+            setView('setup');
+          }
           return;
         }
+        monitorOptsRef.current = { oscPorts: oscKey, sacnUniverses: sacnLimit };
 
         if (started.iface) {
           void window.stageMonitor.shows.setNetwork(
@@ -486,9 +545,13 @@ export const App: React.FC = () => {
         const tcSnap = timecodeManager.getSnapshot();
         lastTcJsonRef.current = JSON.stringify(tcSnap);
         void window.stageMonitor.setTimecodeState(tcSnap).catch(() => {});
+        if (scanSeq !== scanSeqRef.current) return;
       }
 
       const result = await window.stageMonitor.runCheck(options);
+      if (scanSeq !== scanSeqRef.current || result.canceled) {
+        return;
+      }
       if (!result.ok || !result.snapshot) {
         setErrorMsg(result.error || 'Pre-show check failed');
         setView('setup');
@@ -496,15 +559,27 @@ export const App: React.FC = () => {
       }
 
       setSnapshot(result.snapshot);
-      setView(result.snapshot.overallSeverity === 'ok' ? 'map' : 'results');
+      latestSnapshotRef.current = result.snapshot;
+      const curLayout = latestLayoutRef.current;
+      const rackIssues = evaluateRackIssues(result.snapshot, curLayout);
+      const baseDiffs = curLayout.baseline
+        ? evaluateBaselineDiff(result.snapshot, curLayout.baseline)
+        : [];
+      const postSev = partitionDismissibleFindings(
+        [...result.snapshot.findings, ...rackIssues, ...baseDiffs],
+        curLayout.dismissedWarnings,
+      ).overallSeverity;
+      setView(postSev === 'ok' ? 'map' : 'results');
     },
     [selectedName],
   );
 
   const handleCancelScan = useCallback(async () => {
+    const seq = ++scanSeqRef.current;
     await window.stageMonitor.cancelCheck();
-    setView(snapshot?.scan ? 'results' : 'setup');
-  }, [snapshot?.scan]);
+    if (seq !== scanSeqRef.current) return;
+    setView(latestSnapshotRef.current?.scan ? 'results' : 'setup');
+  }, []);
 
   useEffect(() => {
     if (
@@ -592,16 +667,33 @@ export const App: React.FC = () => {
     void window.stageMonitor?.openDeviceWebUi(ip).catch(() => {});
   }, []);
 
-  const handleToggleShowMode = useCallback(async () => {
+  const handleDismissWarning = useCallback(
+    (findingId: string) => {
+      const cur = latestLayoutRef.current;
+      const next = Array.from(new Set([...(cur.dismissedWarnings || []), findingId])).slice(-200);
+      handleLayoutChange({ ...cur, dismissedWarnings: next });
+    },
+    [handleLayoutChange],
+  );
+
+  const handleRestoreWarnings = useCallback(() => {
+    const cur = latestLayoutRef.current;
+    if (!cur.dismissedWarnings || cur.dismissedWarnings.length === 0) return;
+    handleLayoutChange({ ...cur, dismissedWarnings: undefined });
+  }, [handleLayoutChange]);
+
+  const handleToggleShowMode = useCallback(() => {
     const next = !snapshot?.showMode;
-    await window.stageMonitor.setShowMode(next);
-    if (next && snapshot?.running && view !== 'scanning') {
-      setView('map');
-    }
+    void window.stageMonitor.setShowMode(next).then(() => {
+      if (next && snapshot?.running && view !== 'scanning') {
+        setView('map');
+      }
+    });
   }, [snapshot?.running, snapshot?.showMode, view]);
 
   const handleExportReport = useCallback(
     async (format: ReportFormat) => {
+      await flushPendingLayout();
       const res = await window.stageMonitor.exportReport(format);
       if (res.saved) {
         showToast(`Saved ${format.toUpperCase()} report`);
@@ -609,7 +701,7 @@ export const App: React.FC = () => {
         showToast(`Export error: ${res.error}`);
       }
     },
-    [showToast],
+    [flushPendingLayout, showToast],
   );
 
   const handleExportLog = useCallback(
@@ -678,6 +770,21 @@ export const App: React.FC = () => {
   const hasResults = Boolean(snapshot?.scan?.completedAt);
   const hideTopBar = Boolean(snapshot?.showMode && view === 'map');
 
+  const extraLayoutFindings = useMemo((): DiagnosticFinding[] => {
+    if (!snapshot) return [];
+    const rackIssues = evaluateRackIssues(snapshot, layout);
+    const baselineDiffs = layout.baseline ? evaluateBaselineDiff(snapshot, layout.baseline) : [];
+    return [...rackIssues, ...baselineDiffs];
+  }, [layout, snapshot]);
+
+  const effectiveSeverity = useMemo((): DiagnosticSeverity => {
+    if (!snapshot) return 'ok';
+    return partitionDismissibleFindings(
+      [...snapshot.findings, ...extraLayoutFindings],
+      layout.dismissedWarnings,
+    ).overallSeverity;
+  }, [extraLayoutFindings, layout.dismissedWarnings, snapshot]);
+
   return (
     <div className={`app-shell ${dmxTarget ? 'dmx-open' : ''}`}>
       {!hideTopBar && (
@@ -685,12 +792,13 @@ export const App: React.FC = () => {
           activeView={view}
           onSelectView={setView}
           snapshot={snapshot}
+          overallSeverityOverride={effectiveSeverity}
           activeShowName={activeShowName}
           hasResults={hasResults}
           isScanning={view === 'scanning'}
           alertMuted={alertMuted}
           onToggleAlertMuted={handleToggleAlertMuted}
-          onToggleShowMode={() => void handleToggleShowMode()}
+          onToggleShowMode={handleToggleShowMode}
           updateState={updateState}
           onCheckUpdates={handleCheckUpdates}
           onDownloadUpdate={handleDownloadUpdate}
@@ -725,6 +833,10 @@ export const App: React.FC = () => {
       {view === 'results' && snapshot && (
         <ResultsView
           snapshot={snapshot}
+          extraFindings={extraLayoutFindings}
+          dismissedWarnings={layout.dismissedWarnings}
+          onDismissWarning={handleDismissWarning}
+          onRestoreWarnings={handleRestoreWarnings}
           onRunAgain={() => void startCheck(lastOptions)}
           onOpenSignalMap={() => setView('map')}
           onOpenDevices={() => setView('devices')}
@@ -742,6 +854,8 @@ export const App: React.FC = () => {
           alertMuted={alertMuted}
           onToggleAlertMuted={handleToggleAlertMuted}
           onChangeLayout={handleLayoutChange}
+          onDismissWarning={handleDismissWarning}
+          onRestoreWarnings={handleRestoreWarnings}
           onToggleWatch={(ip, w) => void handleToggleWatch(ip, w)}
           onUpdateLabel={(ip, l) => void handleUpdateLabel(ip, l)}
           onOpenWebUi={handleOpenWebUi}
@@ -752,10 +866,13 @@ export const App: React.FC = () => {
           onClearLog={handleClearLog}
           onSaveTemplateFromMap={() => {
             const tplName = `${activeShowName} Template`;
-            void window.stageMonitor.shows.saveTemplate(tplName, layout).then(async () => {
-              await refreshShowsAndLayout();
-              showToast(`Saved template "${tplName}"`);
-            });
+            void flushPendingLayout()
+              .then(() => window.stageMonitor.shows.saveTemplate(tplName, latestLayoutRef.current))
+              .then(async () => {
+                const listRes = await window.stageMonitor.shows.list();
+                setShowsData(listRes);
+                showToast(`Saved template "${tplName}"`);
+              });
           }}
           onNotify={showToast}
           onExitShowMode={() => void window.stageMonitor.setShowMode(false)}
@@ -794,6 +911,7 @@ export const App: React.FC = () => {
             showToast(`Created "${name}"`);
           }}
           onRenameShow={async (id, name) => {
+            await flushPendingLayout();
             await window.stageMonitor.shows.rename(id, name);
             await refreshShowsAndLayout();
           }}
@@ -817,8 +935,10 @@ export const App: React.FC = () => {
             }
           }}
           onSaveTemplate={async (name, tplLayout) => {
+            await flushPendingLayout();
             await window.stageMonitor.shows.saveTemplate(name, tplLayout);
-            await refreshShowsAndLayout();
+            const listRes = await window.stageMonitor.shows.list();
+            setShowsData(listRes);
             showToast(`Saved template "${name}"`);
           }}
           onCreateFromTemplate={async (tplId, name) => {

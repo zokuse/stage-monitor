@@ -1544,14 +1544,15 @@ table.data-table tr:hover td {
   box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.16), 0 14px 34px rgba(0, 0, 0, 0.6);
 }
 
-.map-card.blink-border {
-  border-color: rgba(239, 68, 68, 0.75);
-  box-shadow: 0 0 20px rgba(239, 68, 68, 0.22), 0 10px 28px rgba(0, 0, 0, 0.5);
-}
-
 .map-card.is-pinned {
   border-color: rgba(56, 189, 248, 0.45);
   box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.16), 0 10px 28px rgba(0, 0, 0, 0.5), var(--sheen);
+}
+
+.map-card.blink-border,
+.map-card.is-pinned.blink-border {
+  border-color: rgba(239, 68, 68, 0.8);
+  box-shadow: 0 0 20px rgba(239, 68, 68, 0.25), 0 10px 28px rgba(0, 0, 0, 0.5);
 }
 
 .card-pin-badge {
@@ -3346,7 +3347,7 @@ table.data-table tr:hover td {
   font-weight: 600;
 }
 
-.app-shell.dmx-open .map-shell,
+.app-shell.dmx-open .map-page,
 .app-shell.dmx-open .main-content {
   visibility: hidden;
 }
@@ -3496,4 +3497,16 @@ table.data-table tr:hover td {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   z-index: 90;
   pointer-events: none;
+}
+
+.dismissed-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong);
+  font-size: 11.5px;
+  color: var(--text-muted);
 }

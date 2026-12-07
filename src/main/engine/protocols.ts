@@ -508,7 +508,12 @@ export interface ParsedSap {
 }
 
 export function parseSap(buf: Buffer): ParsedSap | null {
-  if (buf.length < 8 || (buf[0] >> 5) !== 1 || (buf[0] & 0x10) !== 0) {
+  if (
+    buf.length < 8 ||
+    (buf[0] >> 5) !== 1 ||
+    (buf[0] & 0x10) !== 0 ||
+    (buf[0] & 0x03) !== 0
+  ) {
     return null;
   }
   const deletion = (buf[0] & 0x04) !== 0;
@@ -522,6 +527,7 @@ export function parseSap(buf: Buffer): ParsedSap | null {
     const nulIdx = buf.indexOf(0, offset);
     if (nulIdx === -1) return null;
     text = buf.toString('utf8', nulIdx + 1);
+    if (!text.startsWith('v=')) return null;
   }
 
   const getLine = (key: string): string | null => {

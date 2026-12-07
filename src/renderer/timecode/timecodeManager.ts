@@ -63,31 +63,85 @@ interface InternalMtcState {
   seen: boolean;
   running: boolean;
   lastAt: number;
+  lastQfAt: number;
   prevAt: number;
   prevTotal: number | null;
+  fromSysEx: boolean;
   fps: number | null;
   jumps: Array<{ at: number; text: string }>;
   tc: { h: number; m: number; s: number; f: number } | null;
   displayTc: { h: number; m: number; s: number; f: number } | null;
 }
 
-interface InternalLtcState {
+export interface InternalLtcState {
   enabled: boolean;
   deviceId: string;
   deviceLabel: string;
   channel: number;
   level: number;
+  lastLevelAt: number;
   running: boolean;
   fps: number | null;
   fpsLabel: string | null;
   tc: LtcFrame | null;
   lastAt: number;
-  maxF: number;
-  maxAt: number;
+  prevWinMaxF: number;
+  curWinMaxF: number;
+  winStartAt: number;
   df: boolean;
   jumps: Array<{ at: number; text: string }>;
   startedAt: number;
   prev: LtcFrame | null;
+}
+
+export function applyLtcFrame(st: InternalLtcState, fr: LtcFrame, now: number): void {
+  const prevLastAt = st.lastAt;
+  st.running = true;
+  st.lastAt = now;
+  st.tc = fr;
+  st.df = fr.df;
+  if (st.winStartAt === 0 || (prevLastAt > 0 && now - prevLastAt > 1500)) {
+    st.prevWinMaxF = 0;
+    st.curWinMaxF = fr.f;
+    st.winStartAt = now;
+  } else {
+    if (fr.f > st.curWinMaxF) {
+      st.curWinMaxF = fr.f;
+    }
+    if (now - st.winStartAt >= 1500) {
+      st.prevWinMaxF = st.curWinMaxF;
+      st.curWinMaxF = fr.f;
+      st.winStartAt = now;
+    }
+  }
+
+  const peakF = Math.max(st.prevWinMaxF, st.curWinMaxF);
+  const nominal = peakF >= 29 ? 30 : peakF >= 24 ? 25 : peakF >= 23 ? 24 : null;
+  const fps = nominal === 30 && st.df ? 29.97 : nominal;
+  if (fps) {
+    st.fps = fps;
+    st.fpsLabel = formatRateLabel(fps);
+  }
+
+  if (st.prev && nominal && prevLastAt > 0 && now >= prevLastAt && now - prevLastAt < 400) {
+    const toFrames = (x: LtcFrame) => ((x.h * 60 + x.m) * 60 + x.s) * nominal + x.f;
+    const diff = toFrames(fr) - toFrames(st.prev);
+    const wrappedDiff = diff + 86400 * nominal;
+    const isDropSkip = Boolean(
+      st.df &&
+        diff === 3 &&
+        st.prev.s === 59 &&
+        st.prev.f === 29 &&
+        fr.s === 0 &&
+        fr.f === 2 &&
+        fr.m % 10 !== 0,
+    );
+    const isNext = diff === 1 || isDropSkip || wrappedDiff === 1;
+    if (!isNext) {
+      pushJump(st.jumps, `${formatTc(st.prev)} -> ${formatTc(fr)}`);
+    }
+  }
+  st.prev = fr;
 }
 
 export interface AudioInputOption {
@@ -198,6 +252,9 @@ export class TimecodeManager {
     const formatMtc = (st: InternalMtcState): string | null => {
       if (st.running && nowPerf - st.lastAt > 700) {
         st.running = false;
+        st.gotMask = 0;
+        st.prevTotal = null;
+        st.fromSysEx = false;
       }
       const tc = st.displayTc || st.tc;
       if (!st.running || !tc) return null;
@@ -293,8 +350,10 @@ export class TimecodeManager {
         seen: false,
         running: false,
         lastAt: 0,
+        lastQfAt: 0,
         prevAt: 0,
         prevTotal: null,
+        fromSysEx: false,
         fps: null,
         jumps: [],
         tc: null,
@@ -328,6 +387,8 @@ export class TimecodeManager {
         f: data[8] & 0x1f,
       };
       const nominal = Math.round(fps);
+      st.gotMask = 0;
+      st.fromSysEx = true;
       st.seen = true;
       st.fps = fps;
       st.tc = t;
@@ -341,19 +402,29 @@ export class TimecodeManager {
 
     if (data[0] !== 0xf1 || data.length < 2) return;
     const st = this.getOrCreateMtcState(name);
+    if (st.lastQfAt > 0 && now - st.lastQfAt > 700) {
+      st.gotMask = 0;
+      st.prevTotal = null;
+      st.fromSysEx = false;
+    }
 
-    const piece = data[1] >> 4;
+    const piece = (data[1] >> 4) & 0x07;
     const val = data[1] & 0x0f;
     st.qf[piece] = val;
     st.gotMask |= 1 << piece;
     st.seen = true;
-    st.running = true;
     st.lastAt = now;
+    st.lastQfAt = now;
+    if (st.gotMask === 0xff || st.tc === null) {
+      if (st.gotMask === 0xff) st.running = true;
+    }
 
     if (piece === 3 && st.gotMask === 0xff && st.tc && st.fps) {
+      st.running = true;
       st.displayTc = addOneFrame(st.tc, st.fps);
       this.scheduleLiveNotify();
     } else if (piece === 7 && st.gotMask === 0xff) {
+      st.running = true;
       const rateIdx = (st.qf[7] >> 1) & 3;
       const fps = MTC_RATES[rateIdx];
       const t = {
@@ -367,11 +438,14 @@ export class TimecodeManager {
 
       if (st.prevTotal !== null && now - st.prevAt < 400) {
         const diff = total - st.prevTotal;
-        if (!(diff >= 1 && diff <= 4)) {
+        const wrappedDiff = diff + 86400 * nominal;
+        const allowSysExStart = st.fromSysEx && diff === 0;
+        if (!allowSysExStart && !((diff >= 1 && diff <= 4) || (wrappedDiff >= 1 && wrappedDiff <= 4))) {
           pushJump(st.jumps, `${formatTc(st.tc || t)} -> ${formatTc(t)}`);
         }
       }
 
+      st.fromSysEx = false;
       st.fps = fps;
       st.prevTotal = total;
       st.prevAt = now;
@@ -487,19 +561,32 @@ export class TimecodeManager {
       deviceLabel: dev?.label || 'Audio Input',
       channel,
       level: 0,
+      lastLevelAt: 0,
       running: false,
       fps: null,
       fpsLabel: null,
       tc: null,
       lastAt: 0,
-      maxF: 0,
-      maxAt: 0,
+      prevWinMaxF: 0,
+      curWinMaxF: 0,
+      winStartAt: 0,
       df: false,
       jumps: [],
       startedAt: performance.now(),
       prev: null,
     };
     this.ltcState = st;
+
+    for (const track of stream.getTracks()) {
+      track.onended = () => {
+        if (this.ltcState === st) {
+          st.running = false;
+          st.level = 0;
+          st.lastLevelAt = 0;
+          this.scheduleLiveNotify();
+        }
+      };
+    }
 
     node.onprocessorerror = () => {
       st.running = false;
@@ -509,33 +596,11 @@ export class TimecodeManager {
       const msg = ev.data;
       if (msg.type === 'level' && typeof msg.rms === 'number') {
         st.level = msg.rms;
+        st.lastLevelAt = performance.now();
         return;
       }
       if (msg.type === 'frame' && msg.frame) {
-        const fr = msg.frame;
-        const now = performance.now();
-        st.running = true;
-        st.lastAt = now;
-        st.tc = fr;
-        st.df = fr.df;
-        st.maxF = Math.max(fr.f, now - st.maxAt > 3000 ? 0 : st.maxF);
-        st.maxAt = now;
-
-        const nominal = st.maxF >= 29 ? 30 : st.maxF >= 24 ? 25 : st.maxF >= 23 ? 24 : null;
-        const fps = nominal === 30 && st.df ? 29.97 : nominal;
-        if (fps) {
-          st.fps = fps;
-          st.fpsLabel = formatRateLabel(fps);
-        }
-
-        if (st.prev && nominal) {
-          const toFrames = (x: LtcFrame) => ((x.h * 60 + x.m) * 60 + x.s) * nominal + x.f;
-          const diff = toFrames(fr) - toFrames(st.prev);
-          if (!(diff === 1 || (st.df && diff === 3))) {
-            pushJump(st.jumps, `${formatTc(st.prev)} -> ${formatTc(fr)}`);
-          }
-        }
-        st.prev = fr;
+        applyLtcFrame(st, msg.frame, performance.now());
         this.scheduleLiveNotify();
       }
     };
@@ -569,6 +634,9 @@ export class TimecodeManager {
     const mtc: MtcSourceState[] = Array.from(this.mtcMap.values()).map((st) => {
       if (st.running && nowPerf - st.lastAt > 700) {
         st.running = false;
+        st.gotMask = 0;
+        st.prevTotal = null;
+        st.fromSysEx = false;
       }
       const recent = st.jumps.filter((j) => nowWall - j.at < 60000);
       const shownTc = st.displayTc || st.tc;
@@ -589,6 +657,9 @@ export class TimecodeManager {
       const s = this.ltcState;
       if (s.running && nowPerf - s.lastAt > 700) {
         s.running = false;
+      }
+      if (s.lastLevelAt > 0 && nowPerf - s.lastLevelAt > 1500) {
+        s.level = 0;
       }
       const recent = s.jumps.filter((j) => nowWall - j.at < 60000);
       ltc = {

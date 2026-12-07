@@ -37,11 +37,12 @@ export const TimecodeModal: React.FC<TimecodeModalProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopImmediatePropagation();
         onClose();
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [open, onClose]);
 
   if (!open) return null;
@@ -225,7 +226,7 @@ export const TimecodeModal: React.FC<TimecodeModalProps> = ({
                   <span style={{ color: 'var(--text-muted)' }}>Frame Rate</span>
                   <span>
                     {ltc.fpsLabel || '—'}
-                    {ltc.df ? ' · DF' : ''}
+                    {ltc.df && !ltc.fpsLabel?.includes('drop') ? ' · DF' : ''}
                   </span>
                 </div>
                 <div>

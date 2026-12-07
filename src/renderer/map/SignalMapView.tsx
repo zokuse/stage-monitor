@@ -8,7 +8,6 @@ import {
   HelpCircle,
   LayoutGrid,
   Lock,
-  Maximize,
   Minimize2,
   Palette,
   Pencil,
@@ -74,6 +73,7 @@ import { RackFaceplate } from './RackFaceplate';
 import { ShortcutsModal } from './ShortcutsModal';
 import { SignalColorsModal } from './SignalColorsModal';
 import { LiveTimecodeText } from '../components/LiveTimecodeText';
+import { computeMaxSeverity, partitionDismissibleFindings } from '../../shared/alerts';
 
 interface SignalMapViewProps {
   showId: string;
@@ -83,6 +83,8 @@ interface SignalMapViewProps {
   alertMuted: boolean;
   onToggleAlertMuted: () => void;
   onChangeLayout: (next: ShowLayout) => void;
+  onDismissWarning?: (id: string) => void;
+  onRestoreWarnings?: () => void;
   onToggleWatch: (ip: string, watched: boolean) => void;
   onUpdateLabel: (ip: string, label: string) => void;
   onOpenWebUi: (ip: string) => void;
@@ -137,6 +139,8 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   alertMuted,
   onToggleAlertMuted,
   onChangeLayout,
+  onDismissWarning,
+  onRestoreWarnings,
   onToggleWatch,
   onUpdateLabel,
   onOpenWebUi,
@@ -186,6 +190,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   const [pan, setPan] = useState({ x: 24, y: 24 });
   const [spaceDown, setSpaceDown] = useState(false);
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const marqueeRef = useRef<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
 
   const [sideOpen, setSideOpen] = useState(false);
   const [sideTab, setSideTab] = useState<SideTab>('alerts');
@@ -241,22 +246,63 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     () => evaluateBaselineDiff(snapshot, layout.baseline),
     [layout.baseline, snapshot],
   );
-  const mergedAlerts = useMemo(
-    () => [...snapshot.findings, ...rackIssues, ...baselineIssues],
-    [baselineIssues, rackIssues, snapshot.findings],
+  const {
+    active: mergedAlerts,
+    dismissed: dismissedAlerts,
+    overallSeverity: showStripSeverity,
+  } = useMemo(
+    () =>
+      partitionDismissibleFindings(
+        [...snapshot.findings, ...rackIssues, ...baselineIssues],
+        layout.dismissedWarnings,
+      ),
+    [baselineIssues, layout.dismissedWarnings, rackIssues, snapshot.findings],
   );
-  const showStripSeverity = useMemo(() => {
-    if (
-      snapshot.overallSeverity === 'problem' ||
-      mergedAlerts.some((a) => a.severity === 'problem')
-    ) {
-      return 'problem';
+
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const showIdRef = useRef(showId);
+  showIdRef.current = showId;
+
+  const commitFromLatest = useCallback(
+    (updater: (cur: ShowLayout) => ShowLayout | null, recordHistory = true) => {
+      const cur = layoutRef.current;
+      const next = updater(cur);
+      if (!next) return;
+      if (recordHistory) {
+        setUndoStack((u) => [...u.slice(-29), cur]);
+        setRedoStack([]);
+      }
+      layoutRef.current = next;
+      onChangeLayout(next);
+    },
+    [onChangeLayout],
+  );
+
+  const handleDismissAlert = useCallback(
+    (id: string) => {
+      if (onDismissWarning) {
+        onDismissWarning(id);
+        return;
+      }
+      commitFromLatest((cur) => {
+        const next = Array.from(new Set([...(cur.dismissedWarnings || []), id])).slice(-200);
+        return { ...cur, dismissedWarnings: next };
+      }, false);
+    },
+    [commitFromLatest, onDismissWarning],
+  );
+
+  const handleRestoreAlerts = useCallback(() => {
+    if (onRestoreWarnings) {
+      onRestoreWarnings();
+      return;
     }
-    if (snapshot.overallSeverity === 'warn' || mergedAlerts.some((a) => a.severity === 'warn')) {
-      return 'warn';
-    }
-    return 'ok';
-  }, [mergedAlerts, snapshot.overallSeverity]);
+    commitFromLatest((cur) => {
+      if (!cur.dismissedWarnings || cur.dismissedWarnings.length === 0) return null;
+      return { ...cur, dismissedWarnings: undefined };
+    }, false);
+  }, [commitFromLatest, onRestoreWarnings]);
 
   // Auto-place newly discovered visible cards
   useEffect(() => {
@@ -365,19 +411,41 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
 
   const fitViewRef = useRef(fitView);
   fitViewRef.current = fitView;
+  const cancelWiringRef = useRef(cancelWiring);
+  cancelWiringRef.current = cancelWiring;
+  const wasShowModeRef = useRef(Boolean(snapshot.showMode));
 
   useEffect(() => {
-    if (snapshot.showMode) {
+    const isShow = Boolean(snapshot.showMode);
+    if (isShow) {
       setEditing(false);
-      cancelWiring();
+      cancelWiringRef.current();
       setSel(null);
       setMultiSel([]);
       setSideOpen(false);
-      const t = window.setTimeout(() => fitView(), 60);
+      setRenaming(null);
+      setShortcutsOpen(false);
+      setColorsOpen(false);
+      setSearchOpen(false);
+      setGearOpen(false);
+      marqueeRef.current = null;
+      setMarquee(null);
+      dragRef.current = null;
+      wasShowModeRef.current = true;
+      const t1 = window.setTimeout(() => fitViewRef.current(), 60);
+      const t2 = window.setTimeout(() => fitViewRef.current(), 260);
+      return () => {
+        window.clearTimeout(t1);
+        window.clearTimeout(t2);
+      };
+    }
+    if (wasShowModeRef.current) {
+      wasShowModeRef.current = false;
+      const t = window.setTimeout(() => fitViewRef.current(), 60);
       return () => window.clearTimeout(t);
     }
     return undefined;
-  }, [cancelWiring, fitView, snapshot.showMode]);
+  }, [snapshot.showMode]);
 
   const deleteSelection = useCallback(() => {
     if (!editing) return;
@@ -861,7 +929,9 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       if (d.type === 'marquee') {
         const cur = ctx.screenToWorld(clientX, clientY);
         const start = ctx.screenToWorld(d.startClientX, d.startClientY);
-        setMarquee({ x1: start.x, y1: start.y, x2: cur.x, y2: cur.y });
+        const nextBox = { x1: start.x, y1: start.y, x2: cur.x, y2: cur.y };
+        marqueeRef.current = nextBox;
+        setMarquee(nextBox);
         return;
       }
 
@@ -969,45 +1039,45 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
         setPan({ x: d.latestPanX, y: d.latestPanY });
       }
       if (d?.type === 'marquee') {
-        setMarquee((box) => {
-          if (box) {
-            const minX = Math.min(box.x1, box.x2);
-            const maxX = Math.max(box.x1, box.x2);
-            const minY = Math.min(box.y1, box.y2);
-            const maxY = Math.max(box.y1, box.y2);
-            if (maxX - minX > 8 && maxY - minY > 8) {
-              const hits = (r: { x: number; y: number; w: number; h: number }) =>
-                r.x < maxX && r.x + r.w > minX && r.y < maxY && r.y + r.h > minY;
-              const picked: MultiItemRef[] = [];
-              for (const c of ctx.cards) {
-                const pos = ctx.layout.cards[c.id];
-                if (pos) {
-                  const dim = cardDimensions(c.id, ctx.layout, c.dmxPorts?.length || 0);
-                  if (hits({ x: pos.x, y: pos.y, w: dim.w, h: dim.h })) {
-                    picked.push({ kind: 'card', id: c.id });
-                  }
+        const box = marqueeRef.current;
+        marqueeRef.current = null;
+        setMarquee(null);
+        if (box) {
+          const minX = Math.min(box.x1, box.x2);
+          const maxX = Math.max(box.x1, box.x2);
+          const minY = Math.min(box.y1, box.y2);
+          const maxY = Math.max(box.y1, box.y2);
+          if (maxX - minX > 8 && maxY - minY > 8) {
+            const hits = (r: { x: number; y: number; w: number; h: number }) =>
+              r.x < maxX && r.x + r.w > minX && r.y < maxY && r.y + r.h > minY;
+            const picked: MultiItemRef[] = [];
+            for (const c of ctx.cards) {
+              const pos = ctx.layout.cards[c.id];
+              if (pos) {
+                const dim = cardDimensions(c.id, ctx.layout, c.dmxPorts?.length || 0);
+                if (hits({ x: pos.x, y: pos.y, w: dim.w, h: dim.h })) {
+                  picked.push({ kind: 'card', id: c.id });
                 }
               }
-              for (const z of ctx.layout.zones) {
-                if (hits({ x: z.x, y: z.y, w: z.w, h: z.h })) {
-                  picked.push({ kind: 'zone', id: z.id });
-                }
-              }
-              for (const r of ctx.layout.racks) {
-                if (hits(rackRect(r))) {
-                  picked.push({ kind: 'rack', id: r.id });
-                }
-              }
-              for (const l of ctx.layout.labels) {
-                if (hits({ x: l.x, y: l.y, w: 120, h: 30 })) {
-                  picked.push({ kind: 'label', id: l.id });
-                }
-              }
-              setMultiSel(picked);
             }
+            for (const z of ctx.layout.zones) {
+              if (hits({ x: z.x, y: z.y, w: z.w, h: z.h })) {
+                picked.push({ kind: 'zone', id: z.id });
+              }
+            }
+            for (const r of ctx.layout.racks) {
+              if (hits(rackRect(r))) {
+                picked.push({ kind: 'rack', id: r.id });
+              }
+            }
+            for (const l of ctx.layout.labels) {
+              if (hits({ x: l.x, y: l.y, w: 120, h: 30 })) {
+                picked.push({ kind: 'label', id: l.id });
+              }
+            }
+            setMultiSel(picked);
           }
-          return null;
-        });
+        }
       }
       dragRef.current = null;
     };
@@ -1133,8 +1203,13 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   };
 
   const ensureTargetRackId = (current: ShowLayout): { rackId: string; nextLayout: ShowLayout } => {
-    if (sel?.kind === 'rack') return { rackId: sel.id, nextLayout: current };
-    if (sel?.kind === 'unit' || sel?.kind === 'port') {
+    if (sel?.kind === 'rack' && current.racks.some((r) => r.id === sel.id)) {
+      return { rackId: sel.id, nextLayout: current };
+    }
+    if (
+      (sel?.kind === 'unit' || sel?.kind === 'port') &&
+      current.racks.some((r) => r.id === sel.rackId)
+    ) {
       return { rackId: sel.rackId, nextLayout: current };
     }
     if (current.racks.length > 0) {
@@ -1178,15 +1253,6 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   };
 
   const handleAutoArrange = () => {
-    const nextCards: ShowLayout['cards'] = {};
-    for (const [id, c] of Object.entries(layout.cards)) {
-      const { x: _x, y: _y, hidden: _h, ...rest } = c;
-      if (Object.keys(rest).length > 0) {
-        nextCards[id] = { ...rest, x: 0, y: 0 };
-        delete (nextCards[id] as Partial<typeof rest & { x: number; y: number }>).x;
-        delete (nextCards[id] as Partial<typeof rest & { x: number; y: number }>).y;
-      }
-    }
     // Cleanly reset card positions and unhide all cards
     const cleared: ShowLayout = { ...layout, cards: {} };
     const placed = autoPlaceMissingCards(
@@ -1210,11 +1276,13 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   };
 
   const handleAutoFindSwitches = async () => {
+    const startShowId = showIdRef.current;
     setSnmpBusy(true);
     const comm = snmpCommunity.trim();
     setSnmpMsg(`Sweeping subnet for SNMP switches${comm ? ` ("${comm}")` : ''}...`);
     try {
       const found = await window.stageMonitor.sweepSnmp(comm || undefined);
+      if (showIdRef.current !== startShowId) return;
       if (found.length === 0) {
         setSnmpMsg(
           comm
@@ -1223,35 +1291,40 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
         );
         return;
       }
-      const { rackId, nextLayout } = ensureTargetRackId(layout);
-      const existingIps = new Set(
-        nextLayout.racks.flatMap((r) => r.units.map((u) => u.linkedIp).filter(Boolean)),
-      );
-      const added: RackUnit[] = [];
-      for (const sw of found) {
-        if (existingIps.has(sw.ip)) continue;
-        const modelId = guessSwitchModel(sw.descr, sw.name);
-        const modelDef = SWITCH_MODELS.find((m) => m.id === modelId);
-        added.push({
-          id: nextUid('unit'),
-          type: 'switch',
-          name: sw.name || modelDef?.name || sw.ip,
-          model: modelId,
-          ports: modelDef?.ports || 16,
-          linkedIp: sw.ip,
-          community: sw.community || comm || 'public',
-        });
-      }
-      if (added.length > 0) {
-        commitLayout({
+      let addedCount = 0;
+      commitFromLatest((latest) => {
+        const { rackId, nextLayout } = ensureTargetRackId(latest);
+        const existingIps = new Set(
+          nextLayout.racks.flatMap((r) => r.units.map((u) => u.linkedIp).filter(Boolean)),
+        );
+        const added: RackUnit[] = [];
+        for (const sw of found) {
+          if (existingIps.has(sw.ip)) continue;
+          const modelId = guessSwitchModel(sw.descr, sw.name);
+          const modelDef = SWITCH_MODELS.find((m) => m.id === modelId);
+          added.push({
+            id: nextUid('unit'),
+            type: 'switch',
+            name: sw.name || modelDef?.name || sw.ip,
+            model: modelId,
+            ports: modelDef?.ports || 16,
+            linkedIp: sw.ip,
+            community: sw.community || comm || 'public',
+          });
+        }
+        addedCount = added.length;
+        if (added.length === 0) return null;
+        return {
           ...nextLayout,
           racks: nextLayout.racks.map((r) =>
             r.id === rackId
               ? { ...r, size: Math.max(r.size, r.units.length + added.length), units: [...r.units, ...added] }
               : r,
           ),
-        });
-        setSnmpMsg(`Added ${added.length} switch(es) to rack.`);
+        };
+      });
+      if (addedCount > 0) {
+        setSnmpMsg(`Added ${addedCount} switch(es) to rack.`);
       } else {
         setSnmpMsg(`Found ${found.length} switch(es), all already linked.`);
       }
@@ -1261,24 +1334,25 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   };
 
   const handlePickFloorplan = async () => {
+    const startShowId = showIdRef.current;
     const res = await window.stageMonitor.pickImage();
-    if (!res) return;
+    if (!res || showIdRef.current !== startShowId) return;
     if (res.error) {
       setSnmpMsg(res.error);
       return;
     }
     if (res.dataUrl) {
-      commitLayout({
-        ...layout,
+      commitFromLatest((latest) => ({
+        ...latest,
         bg: {
-          dataUrl: res.dataUrl,
+          dataUrl: res.dataUrl!,
           name: res.name,
           opacity: 0.35,
           scale: 1,
           x: 0,
           y: 0,
         },
-      });
+      }));
     }
   };
 
@@ -1440,16 +1514,23 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       'AES67 / Ravenna (SAP)': 'AES67',
       'mDNS (Dante, NDI, QLab, MIDI)': 'mDNS',
     };
-    const adapterSev =
-      snapshot.categories.find((c) => c.id === 'adapter')?.severity ||
-      (snapshot.iface ? 'ok' : 'problem');
+    const adapterFindings = mergedAlerts.filter((f) => f.category === 'adapter');
+    const adapterSev = snapshot.adapterOffline
+      ? 'problem'
+      : adapterFindings.length > 0
+        ? computeMaxSeverity(adapterFindings)
+        : snapshot.iface
+          ? 'ok'
+          : 'problem';
     const nicKind = !snapshot.iface
       ? 'Disconnected'
-      : snapshot.iface.isWifi
-        ? 'Wi-Fi'
-        : snapshot.iface.isVirtual
-          ? 'Virtual'
-          : 'Wired';
+      : snapshot.adapterOffline
+        ? 'Link Lost'
+        : snapshot.iface.isWifi
+          ? 'Wi-Fi'
+          : snapshot.iface.isVirtual
+            ? 'Virtual'
+            : 'Wired';
     const nicTitle = snapshot.iface ? `${nicKind} · ${snapshot.iface.label}` : 'No adapter';
     const protoPills = snapshot.protocols.map((pr) => {
       const hasErr = !pr.listening && pr.errors.length > 0;
@@ -1477,7 +1558,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       };
     });
     return { adapterSev, nicTitle, protoPills };
-  }, [snapshot.categories, snapshot.iface, snapshot.protocols]);
+  }, [mergedAlerts, snapshot.adapterOffline, snapshot.iface, snapshot.protocols]);
   const activeTcText = useMemo(() => {
     const mtc = snapshot.timecode.mtc.find((m) => m.running && m.tc);
     if (mtc) return `MTC ${mtc.tc}`;
@@ -1877,7 +1958,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                 {mergedAlerts.length > 0 ? (
                   <>
                     <span
-                      className={`dot ${showStripSeverity === 'ok' ? 'warn' : showStripSeverity}`}
+                      className={`dot ${showStripSeverity === 'ok' ? 'info' : showStripSeverity}`}
                     />
                     <span>Alerts</span>
                     <span className="conn-alert-count mono">{mergedAlerts.length}</span>
@@ -2148,7 +2229,8 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                           onChange={(e) => setRenaming({ ...renaming, draft: e.target.value })}
                           onBlur={commitInlineRename}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === 'Escape') commitInlineRename();
+                            if (e.key === 'Enter') commitInlineRename();
+                            else if (e.key === 'Escape') setRenaming(null);
                           }}
                         />
                       ) : (
@@ -2207,6 +2289,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                     renaming && setRenaming({ ...renaming, draft: val })
                   }
                   onCommitRename={commitInlineRename}
+                  onCancelRename={() => setRenaming(null)}
                   onStartRename={() =>
                     editing && setRenaming({ kind: 'rack', id: rack.id, draft: rack.name })
                   }
@@ -2470,7 +2553,8 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                         onChange={(e) => setRenaming({ ...renaming, draft: e.target.value })}
                         onBlur={commitInlineRename}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === 'Escape') commitInlineRename();
+                          if (e.key === 'Enter') commitInlineRename();
+                          else if (e.key === 'Escape') setRenaming(null);
                         }}
                       />
                     ) : (
@@ -2561,7 +2645,8 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                             onChange={(e) => setRenaming({ ...renaming, draft: e.target.value })}
                             onBlur={commitInlineRename}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === 'Escape') commitInlineRename();
+                              if (e.key === 'Enter') commitInlineRename();
+                              else if (e.key === 'Escape') setRenaming(null);
                             }}
                           />
                         ) : (
@@ -2787,6 +2872,9 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
             <MapSidePanel
               snapshot={snapshot}
               mergedAlerts={mergedAlerts}
+              dismissedAlerts={dismissedAlerts}
+              onDismissAlert={handleDismissAlert}
+              onRestoreAlerts={handleRestoreAlerts}
               filteredEvents={filteredEvents}
               sideTab={sideTab}
               onChangeSideTab={setSideTab}

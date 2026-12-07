@@ -22,6 +22,7 @@ interface TopBarProps {
   activeView: ViewTab;
   onSelectView: (view: ViewTab) => void;
   snapshot: MonitorSnapshot | null;
+  overallSeverityOverride?: DiagnosticSeverity;
   activeShowName: string;
   hasResults: boolean;
   isScanning: boolean;
@@ -51,6 +52,7 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
   activeView,
   onSelectView,
   snapshot,
+  overallSeverityOverride,
   activeShowName,
   hasResults,
   isScanning,
@@ -63,7 +65,7 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
   onInstallUpdate,
 }) => {
   const showMode = Boolean(snapshot?.showMode);
-  const overall = snapshot?.overallSeverity ?? 'ok';
+  const overall = overallSeverityOverride ?? snapshot?.overallSeverity ?? 'ok';
   const [updateOpen, setUpdateOpen] = useState(false);
   const updateWrapRef = useRef<HTMLDivElement | null>(null);
 

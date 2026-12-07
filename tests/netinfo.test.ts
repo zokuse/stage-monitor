@@ -5,6 +5,8 @@ import {
   intToIp,
   ipToInt,
   isLocallyAdministeredMac,
+  isLoopbackIp,
+  isUsablePeerIpv4,
   isValidIpv4,
   maskToPrefix,
   networkAddress,
@@ -87,8 +89,8 @@ Interface: 192.168.1.50 --- 0xc
 `;
     const unixParsed = parseArpOutput(unixSample);
     expect(unixParsed).toEqual([
-      { ip: '10.0.0.1', mac: '00:1a:2b:3c:4d:5e' },
-      { ip: '10.0.0.5', mac: '00:50:c2:11:22:33' },
+      { ip: '10.0.0.1', mac: '00:1a:2b:3c:4d:5e', interfaceName: 'en0' },
+      { ip: '10.0.0.5', mac: '00:50:c2:11:22:33', interfaceName: 'eth0' },
     ]);
   });
 
@@ -97,6 +99,17 @@ Interface: 192.168.1.50 --- 0xc
     expect(isValidIpv4('255.255.255.255')).toBe(true);
     expect(isValidIpv4('999.0.0.1')).toBe(false);
     expect(isValidIpv4('2.0.0')).toBe(false);
+    expect(isValidIpv4('1.2..4')).toBe(false);
+    expect(isValidIpv4('1. 2.3.4')).toBe(false);
+
+    expect(isLoopbackIp('127.0.0.1')).toBe(true);
+    expect(isLoopbackIp('127.10.0.1')).toBe(true);
+    expect(isLoopbackIp('10.0.0.1')).toBe(false);
+    expect(isUsablePeerIpv4('2.0.0.4')).toBe(true);
+    expect(isUsablePeerIpv4('127.0.0.1')).toBe(false);
+    expect(isUsablePeerIpv4('0.0.0.0')).toBe(false);
+    expect(isUsablePeerIpv4('224.0.0.251')).toBe(false);
+    expect(isUsablePeerIpv4('255.255.255.255')).toBe(false);
 
     expect(parsePingLatency('Reply from 2.0.0.1: bytes=32 time=12ms TTL=64')).toBe(12);
     expect(parsePingLatency('Reply from 2.0.0.1: bytes=32 time<1ms TTL=64')).toBe(1);

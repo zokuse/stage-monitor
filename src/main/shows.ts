@@ -9,6 +9,7 @@ import type {
   ShowSummary,
   TemplateSummary,
 } from '../shared/types';
+import { isValidIpv4 } from './engine/netinfo';
 
 interface StoredTemplate {
   id: string;
@@ -72,7 +73,7 @@ export function normalizeLayout(raw: unknown): ShowLayout {
   }
   if (Array.isArray(obj.watchedIps)) {
     normalized.watchedIps = obj.watchedIps.filter(
-      (ip): ip is string => typeof ip === 'string' && /^\d+\.\d+\.\d+\.\d+$/.test(ip),
+      (ip): ip is string => typeof ip === 'string' && isValidIpv4(ip),
     );
   }
   if (obj.deviceLabels && typeof obj.deviceLabels === 'object' && !Array.isArray(obj.deviceLabels)) {
@@ -90,7 +91,7 @@ export function normalizeLayout(raw: unknown): ShowLayout {
       (p) =>
         Boolean(p && typeof p === 'object') &&
         typeof p.ip === 'string' &&
-        /^\d+\.\d+\.\d+\.\d+$/.test(p.ip) &&
+        isValidIpv4(p.ip) &&
         typeof p.name === 'string' &&
         typeof p.dept === 'string' &&
         typeof p.kind === 'string',
@@ -112,6 +113,19 @@ export function normalizeLayout(raw: unknown): ShowLayout {
       artnetUniverses: Array.isArray(obj.baseline.artnetUniverses) ? obj.baseline.artnetUniverses : [],
       sacnUniverses: Array.isArray(obj.baseline.sacnUniverses) ? obj.baseline.sacnUniverses : [],
     };
+  }
+  if (Array.isArray(obj.dismissedWarnings)) {
+    const clean = Array.from(
+      new Set(
+        obj.dismissedWarnings
+          .filter((id): id is string => typeof id === 'string')
+          .map((id) => id.trim().slice(0, 128))
+          .filter(Boolean),
+      ),
+    ).slice(0, 200);
+    if (clean.length > 0) {
+      normalized.dismissedWarnings = clean;
+    }
   }
   return normalized;
 }
@@ -328,10 +342,13 @@ export class ShowStore {
 
   public saveTemplate(name: string, layout: ShowLayout): string {
     const id = this.newId();
+    const cleanLayout = normalizeLayout(layout);
+    delete cleanLayout.dismissedWarnings;
+    cleanLayout.baseline = null;
     const tpl: StoredTemplate = {
       id,
       name: String(name || 'Template').trim().slice(0, 80) || 'Template',
-      layout: normalizeLayout(layout),
+      layout: cleanLayout,
     };
     this.writeJson(path.join(this.templatesDir(), `${id}.json`), tpl);
     return id;

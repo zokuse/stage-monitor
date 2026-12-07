@@ -1,3 +1,4 @@
+import { partitionDismissibleFindings } from '../shared/alerts';
 import type { MonitorSnapshot, ShowLayout } from '../shared/types';
 
 function escapeHtml(value: unknown): string {
@@ -51,13 +52,15 @@ function formatProtocolStatus(pr: MonitorSnapshot['protocols'][number]): string 
 }
 
 export function buildTextReport(snap: MonitorSnapshot, layout?: ShowLayout): string {
+  const { active: activeFindings, dismissed: dismissedFindings, overallSeverity } =
+    partitionDismissibleFindings(snap.findings, layout?.dismissedWarnings);
   const lines: string[] = [];
   lines.push('StageMonitor — Pre-Show & Live Network Report');
   lines.push(`Generated: ${formatDate(snap.now)}`);
-  lines.push(`Overall Status: ${snap.overallSeverity.toUpperCase()}`);
+  lines.push(`Overall Status: ${overallSeverity.toUpperCase()}`);
   if (snap.iface) {
     lines.push(
-      `Adapter: ${snap.iface.label} (${snap.iface.address}/${snap.iface.prefix}, MAC ${snap.iface.mac})`,
+      `Adapter: ${snap.iface.label} (${snap.iface.address}/${snap.iface.prefix}, MAC ${snap.iface.mac})${snap.adapterOffline ? ' [LINK LOST]' : ''}`,
     );
   }
   if (snap.scan) {
@@ -66,10 +69,14 @@ export function buildTextReport(snap: MonitorSnapshot, layout?: ShowLayout): str
   lines.push('');
 
   lines.push('=== FINDINGS ===');
-  if (snap.findings.length === 0) {
-    lines.push('No issues or warnings detected.');
+  if (activeFindings.length === 0) {
+    lines.push(
+      dismissedFindings.length > 0
+        ? `No active issues detected (${dismissedFindings.length} dismissed warning(s)).`
+        : 'No issues or warnings detected.',
+    );
   } else {
-    for (const f of snap.findings) {
+    for (const f of activeFindings) {
       lines.push(`[${f.severity.toUpperCase()}] ${f.title}`);
       lines.push(`  Summary: ${f.summary}`);
       lines.push(`  Why: ${f.why}`);
@@ -78,6 +85,13 @@ export function buildTextReport(snap: MonitorSnapshot, layout?: ShowLayout): str
       }
       lines.push('');
     }
+  }
+  if (dismissedFindings.length > 0) {
+    lines.push('Dismissed Warnings:');
+    for (const f of dismissedFindings) {
+      lines.push(`  [DISMISSED ${f.severity.toUpperCase()}] ${f.title}`);
+    }
+    lines.push('');
   }
 
   lines.push('=== LIGHTING UNIVERSES (ART-NET / SACN) ===');
@@ -123,7 +137,7 @@ export function buildTextReport(snap: MonitorSnapshot, layout?: ShowLayout): str
     const latency = d.latencyMs !== null ? `${d.latencyMs} ms` : '-';
     const subnet = d.onAnyAdapterSubnet ? 'on-subnet' : 'OFF-SUBNET';
     lines.push(
-      `${d.ip.padEnd(16)} ${d.displayName} (${d.mac || 'no MAC'}) | ${d.department}/${d.kind} | ${vendor} | ${d.online ? 'ONLINE' : 'OFFLINE'} | ${latency} | ${subnet}`,
+      `${d.ip.padEnd(16)} ${d.displayName} (${d.mac || 'no MAC'}) | ${d.department}/${d.kind} | ${vendor} | ${d.online && !d.danteOffline ? 'ONLINE' : 'OFFLINE'} | ${latency} | ${subnet}`,
     );
   }
   lines.push('');
@@ -175,6 +189,8 @@ export function buildTextReport(snap: MonitorSnapshot, layout?: ShowLayout): str
 }
 
 export function buildPdfHtmlReport(snap: MonitorSnapshot, layout?: ShowLayout): string {
+  const { active: activeFindings, dismissed: dismissedFindings, overallSeverity } =
+    partitionDismissibleFindings(snap.findings, layout?.dismissedWarnings);
   const statusColor: Record<string, string> = {
     ok: '#15803d',
     info: '#1d4ed8',
@@ -183,9 +199,13 @@ export function buildPdfHtmlReport(snap: MonitorSnapshot, layout?: ShowLayout): 
   };
 
   const findingHtml =
-    snap.findings.length === 0
-      ? '<p class="ok-box">All pre-show checks passed with zero warnings or errors.</p>'
-      : snap.findings
+    (activeFindings.length === 0
+      ? `<p class="ok-box">${
+          dismissedFindings.length > 0
+            ? `All active pre-show checks passed (${dismissedFindings.length} dismissed warning(s)).`
+            : 'All pre-show checks passed with zero warnings or errors.'
+        }</p>`
+      : activeFindings
           .map(
             (f) => `
       <div class="finding finding-${escapeHtml(f.severity)}">
@@ -198,7 +218,10 @@ export function buildPdfHtmlReport(snap: MonitorSnapshot, layout?: ShowLayout): 
         <ul>${f.remediation.map((r) => `<li>${escapeHtml(r)}</li>`).join('')}</ul>
       </div>`,
           )
-          .join('');
+          .join('')) +
+    (dismissedFindings.length > 0
+      ? `<p class="muted" style="margin-top:8px"><strong>Dismissed warnings (${dismissedFindings.length}):</strong> ${dismissedFindings.map((f) => escapeHtml(f.title)).join(' · ')}</p>`
+      : '');
 
   const deviceRows = snap.devices
     .map(
@@ -209,7 +232,7 @@ export function buildPdfHtmlReport(snap: MonitorSnapshot, layout?: ShowLayout): 
       <td>${escapeHtml(d.department)}</td>
       <td class="mono">${escapeHtml(d.mac || '—')}</td>
       <td>${escapeHtml(d.vendor || 'Unknown')}</td>
-      <td>${d.online ? '<span class="st-ok">Online</span>' : '<span class="st-bad">Offline</span>'}</td>
+      <td>${d.online && !d.danteOffline ? '<span class="st-ok">Online</span>' : '<span class="st-bad">Offline</span>'}</td>
       <td>${d.onAnyAdapterSubnet ? 'Yes' : '<span class="st-warn">Off-subnet</span>'}</td>
     </tr>`,
     )
@@ -298,7 +321,7 @@ export function buildPdfHtmlReport(snap: MonitorSnapshot, layout?: ShowLayout): 
   h1 { margin: 0 0 4px 0; font-size: 20px; }
   h2 { margin: 20px 0 8px 0; font-size: 14px; border-bottom: 1px solid #e5e7eb; padding-bottom: 4px; }
   .meta { color: #4b5563; margin-bottom: 14px; }
-  .banner { padding: 12px 14px; border-radius: 6px; color: #fff; font-weight: 600; margin-bottom: 14px; background: ${statusColor[snap.overallSeverity] || '#374151'}; }
+  .banner { padding: 12px 14px; border-radius: 6px; color: #fff; font-weight: 600; margin-bottom: 14px; background: ${statusColor[overallSeverity] || '#374151'}; }
   .finding { border: 1px solid #e5e7eb; border-left: 4px solid #6b7280; border-radius: 4px; padding: 10px 12px; margin-bottom: 8px; page-break-inside: avoid; }
   .finding-problem { border-left-color: #b91c1c; background: #fef2f2; }
   .finding-warn { border-left-color: #b45309; background: #fffbeb; }
@@ -329,7 +352,7 @@ export function buildPdfHtmlReport(snap: MonitorSnapshot, layout?: ShowLayout): 
     ${snap.iface ? ` · Adapter: ${escapeHtml(snap.iface.label)} (${escapeHtml(snap.iface.address)}/${snap.iface.prefix})` : ''}
     ${snap.scan ? ` · Swept: ${escapeHtml(snap.scan.scannedRanges.join(', '))}` : ''}
   </div>
-  <div class="banner">Overall Readiness: ${escapeHtml(snap.overallSeverity.toUpperCase())}</div>
+  <div class="banner">Overall Readiness: ${escapeHtml(overallSeverity.toUpperCase())}</div>
   <h2>Diagnostic Findings</h2>
   ${findingHtml}
   <h2>Discovered Devices (${snap.devices.length})</h2>

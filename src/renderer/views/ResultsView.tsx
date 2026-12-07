@@ -8,11 +8,15 @@ import {
   FileText,
   Map as MapIcon,
   RefreshCw,
+  RotateCcw,
   Server,
   ShieldAlert,
+  X,
 } from 'lucide-react';
+import { partitionDismissibleFindings } from '../../shared/alerts';
 import type {
   DiagnosticCategoryId,
+  DiagnosticFinding,
   DiagnosticSeverity,
   DmxSubscription,
   MonitorSnapshot,
@@ -21,6 +25,10 @@ import type {
 
 interface ResultsViewProps {
   snapshot: MonitorSnapshot;
+  extraFindings?: DiagnosticFinding[];
+  dismissedWarnings?: string[];
+  onDismissWarning?: (id: string) => void;
+  onRestoreWarnings?: () => void;
   onRunAgain: () => void;
   onOpenSignalMap: () => void;
   onOpenDevices: () => void;
@@ -59,6 +67,10 @@ interface SenderRow {
 
 export const ResultsView: React.FC<ResultsViewProps> = ({
   snapshot,
+  extraFindings = [],
+  dismissedWarnings = [],
+  onDismissWarning,
+  onRestoreWarnings,
   onRunAgain,
   onOpenSignalMap,
   onOpenDevices,
@@ -68,10 +80,28 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<DiagnosticCategoryId | 'all'>('all');
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
+  const {
+    active: activeFindings,
+    dismissed: dismissedFindings,
+    overallSeverity: effectiveSeverity,
+  } = useMemo(
+    () =>
+      partitionDismissibleFindings(
+        [...snapshot.findings, ...extraFindings],
+        dismissedWarnings,
+      ),
+    [dismissedWarnings, extraFindings, snapshot.findings],
+  );
+
   const filteredFindings = useMemo(() => {
-    if (selectedCategory === 'all') return snapshot.findings;
-    return snapshot.findings.filter((f) => f.category === selectedCategory);
-  }, [snapshot.findings, selectedCategory]);
+    if (selectedCategory === 'all') return activeFindings;
+    return activeFindings.filter((f) => f.category === selectedCategory);
+  }, [activeFindings, selectedCategory]);
+
+  const filteredDismissedCount = useMemo(() => {
+    if (selectedCategory === 'all') return dismissedFindings.length;
+    return dismissedFindings.filter((f) => f.category === selectedCategory).length;
+  }, [dismissedFindings, selectedCategory]);
 
   const senderRows = useMemo<SenderRow[]>(() => {
     const rows: SenderRow[] = [];
@@ -94,7 +124,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         detail: `Universe ${f.universe} · Priority ${f.priority}`,
         rate: f.active ? `${f.rate} Hz` : 'Stopped',
         state: f.active ? 'ok' : 'warn',
-        dmx: { protocol: 'sacn', universe: f.universe, src: f.src },
+        dmx: { protocol: 'sacn', universe: f.universe, src: f.src, cid: f.cid },
       });
     }
     for (const c of snapshot.ptpClocks) {
@@ -139,7 +169,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         protocol: 'PosiStageNet',
         detail: `${p.trackers} tracker(s)`,
         rate: p.age < 3000 ? 'Active' : 'Quiet',
-        state: 'ok',
+        state: p.age < 3000 ? 'ok' : 'warn',
       });
     }
     for (const a of snapshot.artTimecode) {
@@ -147,7 +177,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         source: `${devName(a.src)} (${a.src})`,
         protocol: 'Art-Net Timecode',
         detail: a.tc,
-        rate: `${a.fps} fps`,
+        rate: a.age < 3000 ? `${a.fps} fps` : 'Stopped',
         state: a.age < 3000 ? 'ok' : 'warn',
       });
     }
@@ -174,10 +204,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     return rows;
   }, [snapshot]);
 
-  const banner = bannerMeta(snapshot.overallSeverity);
+  const banner = bannerMeta(effectiveSeverity);
 
-  const toggleExpand = (id: string) => {
-    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  const toggleExpand = (id: string, defaultExpanded: boolean) => {
+    setExpandedIds((prev) => ({ ...prev, [id]: !(prev[id] ?? defaultExpanded) }));
   };
 
   const activeUniverses =
@@ -187,11 +217,11 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
 
   return (
     <div className="main-content">
-      <section className={`readiness-banner ${snapshot.overallSeverity}`}>
+      <section className={`readiness-banner ${effectiveSeverity}`}>
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14 }}>
-          {snapshot.overallSeverity === 'problem' ? (
+          {effectiveSeverity === 'problem' ? (
             <ShieldAlert size={30} color="var(--problem)" />
-          ) : snapshot.overallSeverity === 'warn' ? (
+          ) : effectiveSeverity === 'warn' ? (
             <AlertTriangle size={30} color="var(--warn)" />
           ) : (
             <CheckCircle2 size={30} color="var(--ok)" />
@@ -211,7 +241,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                 Online <strong>{onlineCount}/{snapshot.devices.length}</strong>
               </span>
               <span className="kpi-chip">
-                Findings <strong>{snapshot.findings.length}</strong>
+                Findings <strong>{activeFindings.length}</strong>
               </span>
               <span className="kpi-chip">
                 Active Universes <strong>{activeUniverses}</strong>
@@ -247,33 +277,58 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       <section className="category-grid">
         {snapshot.categories.map((cat) => {
           const isActive = selectedCategory === cat.id;
-          const isIdle = cat.severity === 'ok' && /^(no |quiet|idle)/i.test(cat.headline);
+          const catActive = activeFindings.filter((f) => f.category === cat.id);
+          const catSeverity: DiagnosticSeverity = catActive.some((f) => f.severity === 'problem')
+            ? 'problem'
+            : catActive.some((f) => f.severity === 'warn')
+              ? 'warn'
+              : catActive.some((f) => f.severity === 'info')
+                ? 'info'
+                : 'ok';
+          const catHeadline =
+            catActive.length > 0
+              ? catActive[0].title
+              : dismissedFindings.some((f) => f.category === cat.id)
+                ? 'Warnings dismissed'
+                : cat.headline;
+          const isIdle = catSeverity === 'ok' && /^(no |quiet|idle)/i.test(catHeadline);
           return (
             <button
               key={cat.id}
               type="button"
               className={`cat-card ${isActive ? 'active' : ''} ${isIdle ? 'is-idle' : ''}`}
+              aria-pressed={isActive}
               onClick={() => setSelectedCategory((prev) => (prev === cat.id ? 'all' : cat.id))}
             >
               <div className="cat-top">
                 <span className="cat-title">{cat.title}</span>
-                <span className={`badge badge-${cat.severity}`}>{cat.severity.toUpperCase()}</span>
+                <span className={`badge badge-${catSeverity}`}>{catSeverity.toUpperCase()}</span>
               </div>
               <div className="cat-sub">{cat.subtitle}</div>
-              <div className="cat-headline">{cat.headline}</div>
+              <div className="cat-headline">{catHeadline}</div>
             </button>
           );
         })}
       </section>
 
       <div className="section-head" style={{ marginTop: 6 }}>
-        <h2>
-          Diagnostic Findings ({filteredFindings.length})
+        <h2 style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span>Diagnostic Findings ({filteredFindings.length})</span>
+          {dismissedFindings.length > 0 && onRestoreWarnings && (
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={onRestoreWarnings}
+              title="Restore all dismissed warnings and info notices"
+            >
+              <RotateCcw size={12} />
+              Restore {dismissedFindings.length} dismissed
+            </button>
+          )}
           {selectedCategory !== 'all' && (
             <button
               type="button"
               className="btn btn-sm btn-ghost"
-              style={{ marginLeft: 10 }}
               onClick={() => setSelectedCategory('all')}
             >
               Show All Categories
@@ -284,23 +339,27 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
 
       {filteredFindings.length === 0 ? (
         <div className="panel-card" style={{ marginBottom: 24, color: 'var(--text-muted)' }}>
-          No findings in this category — everything looks clean.
+          {filteredDismissedCount > 0
+            ? `No active alerts — ${filteredDismissedCount} warning(s) dismissed.`
+            : 'No findings in this category — everything looks clean.'}
         </div>
       ) : (
         <div className="findings-list">
           {filteredFindings.map((f) => {
-            const expanded = expandedIds[f.id] ?? f.severity === 'problem';
+            const defaultExpanded = f.severity === 'problem';
+            const expanded = expandedIds[f.id] ?? defaultExpanded;
             return (
               <div key={f.id} className={`finding-card sev-${f.severity}`}>
                 <div
                   className="finding-header"
                   role="button"
                   tabIndex={0}
-                  onClick={() => toggleExpand(f.id)}
+                  aria-expanded={expanded}
+                  onClick={() => toggleExpand(f.id, defaultExpanded)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      toggleExpand(f.id);
+                      toggleExpand(f.id, defaultExpanded);
                     }
                   }}
                 >
@@ -308,7 +367,22 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     <span className={`badge badge-${f.severity}`}>{f.severity.toUpperCase()}</span>
                     <strong>{f.title}</strong>
                   </div>
-                  {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    {f.severity !== 'problem' && onDismissWarning && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        title="Dismiss this warning for this show"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDismissWarning(f.id);
+                        }}
+                      >
+                        <X size={12} /> Dismiss
+                      </button>
+                    )}
+                    {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                  </div>
                 </div>
                 <div style={{ marginTop: 6, color: 'var(--text-muted)', fontSize: 13 }}>
                   {f.summary}

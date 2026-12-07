@@ -10,6 +10,8 @@ vi.mock('electron', () => ({
 }));
 
 import { createEmptyLayout, normalizeLayout, ShowStore } from '../src/main/shows';
+import { buildPdfHtmlReport, buildTextReport } from '../src/main/report';
+import type { MonitorSnapshot } from '../src/shared/types';
 
 const tempDirs: string[] = [];
 
@@ -126,5 +128,110 @@ describe('ShowStore and normalizeLayout', () => {
     expect(partial.baseline?.artnetUniverses).toEqual([1, 2]);
     expect(partial.baseline?.sacnUniverses).toEqual([10]);
     expect(partial.baseline?.devices).toHaveLength(1);
+  });
+
+  it('normalizeLayout deduplicates, trims, and preserves dismissedWarnings', () => {
+    const normalized = normalizeLayout({
+      dismissedWarnings: ['  osc-idle  ', '', '   ', 'osc-idle', 'net-no-gw', 42] as never,
+    });
+
+    expect(normalized.dismissedWarnings).toEqual(['osc-idle', 'net-no-gw']);
+    expect(createEmptyLayout().dismissedWarnings).toBeUndefined();
+    expect(normalizeLayout({ dismissedWarnings: ['   ', 42] as never }).dismissedWarnings).toBeUndefined();
+  });
+
+  it('ShowStore.saveTemplate strips show-specific dismissedWarnings and baseline locks', () => {
+    const dir = makeTempDir();
+    const store = new ShowStore(dir);
+    const layout = createEmptyLayout();
+    layout.dismissedWarnings = ['adapter-wifi'];
+    layout.baseline = {
+      lockedAt: 1000,
+      devices: [{ ip: '10.0.0.10', mac: '00:11:22:33:44:55', name: 'Console' }],
+      artnetUniverses: [1],
+      sacnUniverses: [],
+    };
+    const tplId = store.saveTemplate('Clean Template', layout);
+    const loadedTpl = store.getTemplate(tplId);
+    expect(loadedTpl?.dismissedWarnings).toBeUndefined();
+    expect(loadedTpl?.baseline).toBeNull();
+  });
+
+  it('reports filter dismissed warnings while keeping problems and mark danteOffline devices OFFLINE', () => {
+    const snap: MonitorSnapshot = {
+      running: true,
+      startedAt: 1000,
+      now: 5000,
+      iface: null,
+      allInterfaces: [],
+      devices: [
+        {
+          ip: '10.0.0.40',
+          mac: '00:11:22:33:44:99',
+          macHistory: ['00:11:22:33:44:99'],
+          vendor: 'Yamaha',
+          isRandomMac: false,
+          isSelf: false,
+          onPrimarySubnet: true,
+          onAnyAdapterSubnet: true,
+          latencyMs: null,
+          firstSeen: 1000,
+          lastSeen: 1000,
+          online: true,
+          danteOffline: true,
+          watched: false,
+          missedProbes: 0,
+          label: '',
+          seenBy: { dante: true },
+          department: 'sound',
+          kind: 'audioConsole',
+          displayName: 'QL5',
+          artnet: null,
+        },
+      ],
+      portChecks: [],
+      categories: [],
+      findings: [
+        {
+          id: 'adapter-wifi',
+          category: 'adapter',
+          severity: 'warn',
+          title: 'Running on Wi-Fi',
+          summary: 'Wi-Fi',
+          why: 'Jitter',
+          remediation: ['Use cable'],
+        },
+      ],
+      overallSeverity: 'warn',
+      scan: null,
+      events: [],
+      showMode: false,
+      artnetFlows: [],
+      sacnFlows: [],
+      sacnDiscovery: [],
+      oscFlows: [],
+      ptpClocks: [],
+      artTimecode: [],
+      psnFlows: [],
+      citpPeers: [],
+      kinetFlows: [],
+      sapStreams: [],
+      protocols: [],
+      switches: [],
+      timecode: { mtc: [], midiInputs: [], midiError: null, ltc: null },
+    };
+    const layout = createEmptyLayout();
+    layout.dismissedWarnings = ['adapter-wifi'];
+
+    const txt = buildTextReport(snap, layout);
+    expect(txt).toContain('Overall Status: OK');
+    expect(txt).toContain('Dismissed Warnings:');
+    expect(txt).toContain('QL5');
+    expect(txt).toContain('OFFLINE');
+
+    const html = buildPdfHtmlReport(snap, layout);
+    expect(html).toContain('Overall Readiness: OK');
+    expect(html).toContain('Dismissed warnings (1)');
+    expect(html).toContain('Offline');
   });
 });

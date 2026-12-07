@@ -218,4 +218,101 @@ describe('evaluateDiagnostics', () => {
     expect(res.overallSeverity).toBe('problem');
     expect(res.findings.some((f) => f.id === 'device-offline-10.0.0.75')).toBe(true);
   });
+
+  it('flags disconnected adapter link immediately, keeps idle OSC at info, and skips disabled LTC', () => {
+    const iface = makeIface();
+    const res = evaluateDiagnostics({
+      iface,
+      adapterOffline: true,
+      allInterfaces: [iface],
+      devices: [],
+      portChecks: cleanPorts,
+      scan: cleanScan,
+      oscFlows: [
+        { src: '10.0.0.30', port: 8000, rate: 0, total: 2, active: false, addresses: ['/go'], firstSeen: 1000, lastSeen: 1000, age: 5000 },
+      ],
+      timecode: {
+        mtc: [],
+        midiInputs: [],
+        midiError: null,
+        ltc: {
+          enabled: false,
+          deviceId: 'mic1',
+          deviceLabel: 'Mic',
+          channel: 0,
+          level: 0,
+          running: false,
+          tc: null,
+          fps: null,
+          fpsLabel: null,
+          df: false,
+          jumpsRecent: 0,
+          lastJump: null,
+          listenSecs: 10,
+        },
+      },
+    });
+
+    expect(res.overallSeverity).toBe('problem');
+    expect(res.findings.find((f) => f.id === 'adapter-disconnected')?.severity).toBe('problem');
+    expect(res.findings.find((f) => f.id === 'control-osc-stopped-10.0.0.30-8000')?.severity).toBe('info');
+    expect(res.findings.some((f) => f.id === 'tc-ltc-nosignal')).toBe(false);
+  });
+
+  it('suppresses cascading downstream unreachable alarms during adapterOffline and skips cleanly terminated sACN', () => {
+    const iface = makeIface();
+    const res = evaluateDiagnostics({
+      iface,
+      adapterOffline: true,
+      allInterfaces: [iface],
+      devices: [
+        {
+          ip: '10.0.0.50',
+          mac: '00:11:22:33:44:66',
+          macHistory: ['00:11:22:33:44:66'],
+          vendor: 'MA',
+          isRandomMac: false,
+          isSelf: false,
+          onPrimarySubnet: true,
+          onAnyAdapterSubnet: true,
+          latencyMs: null,
+          firstSeen: 1000,
+          lastSeen: 1000,
+          online: false,
+          watched: false,
+          missedProbes: 2,
+          label: '',
+          seenBy: { ping: true },
+          department: 'lighting',
+          kind: 'node',
+          displayName: 'Truss Node',
+          artnet: null,
+        },
+      ],
+      switches: [{ ip: '10.0.0.2', ok: false, ports: [], error: 'timeout' }],
+      sacnFlows: [
+        {
+          src: '10.0.0.10',
+          cid: 'cid-1',
+          name: 'Console',
+          universe: 1,
+          priority: 100,
+          rate: 0,
+          total: 50,
+          active: false,
+          terminated: true,
+          firstSeen: 1000,
+          lastSeen: 1000,
+          age: 5000,
+        },
+      ],
+      portChecks: cleanPorts,
+      scan: cleanScan,
+    });
+
+    expect(res.findings.some((f) => f.id === 'adapter-disconnected')).toBe(true);
+    expect(res.findings.some((f) => f.id.startsWith('device-offline-'))).toBe(false);
+    expect(res.findings.some((f) => f.id.startsWith('switch-unreachable-'))).toBe(false);
+    expect(res.findings.some((f) => f.id.startsWith('lighting-sacn-stopped-'))).toBe(false);
+  });
 });

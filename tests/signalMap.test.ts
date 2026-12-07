@@ -712,10 +712,12 @@ describe('signalMapHelpers', () => {
           src: '10.0.0.20',
           universe: 1,
           rate: 44,
+          total: 120,
           active: true,
+          firstSeen: 1000,
           lastSeen: 1950,
           age: 50,
-          sourceCount: 1,
+          seqJumps: 0,
         },
       ],
       artTimecode: [
@@ -752,5 +754,105 @@ describe('signalMapHelpers', () => {
       label: 'Art-Net TC · 25 fps',
       active: true,
     });
+
+    const emptyLayout: ShowLayout = {
+      version: 1,
+      cards: {},
+      zones: [],
+      racks: [],
+      cables: [],
+      labels: [],
+    };
+    const snmpMacEdges = deriveSnmpMacEdges(snap, emptyLayout, cards);
+    expect(snmpMacEdges.filter((e) => e.id.startsWith('auto-arttc-'))).toEqual([]);
+    const combinedEdges = [...autoEdges, ...snmpMacEdges];
+    expect(combinedEdges.filter((e) => e.id === 'auto-arttc-10.0.0.50')).toHaveLength(1);
+  });
+
+  it('evaluateCableStatus isolates sACN universes from Art-Net-only idle node ports', () => {
+    const dev = baseSnapshot().devices[0];
+    const snap = baseSnapshot({
+      devices: [
+        {
+          ...dev,
+          ip: '10.0.0.25',
+          displayName: 'ArtNet Node',
+          artnet: {
+            shortName: 'ArtNet Node',
+            longName: 'ArtNet Node',
+            nodeReport: '',
+            style: 'node',
+            oem: 0,
+            esta: 0,
+            mac: '00:11:22:33:44:77',
+            lastReply: 1900,
+            ports: [
+              {
+                bindIndex: 1,
+                port: 0,
+                portType: 0,
+                canOutput: true,
+                canInput: false,
+                outUniverse: 1,
+                inUniverse: 0,
+                outputActive: false,
+                inputActive: false,
+                merging: false,
+                outputSacn: false,
+              },
+            ],
+          },
+        },
+      ],
+      artnetFlows: [],
+      sacnFlows: [
+        {
+          src: '10.0.0.10',
+          cid: 'cid-1',
+          name: 'Console sACN',
+          universe: 1,
+          priority: 100,
+          rate: 44,
+          total: 200,
+          active: true,
+          terminated: false,
+          firstSeen: 1000,
+          lastSeen: 1950,
+          age: 50,
+        },
+      ],
+    });
+
+    const layout: ShowLayout = {
+      version: 1,
+      cards: {},
+      zones: [],
+      racks: [
+        {
+          id: 'rk-1',
+          name: 'Dimmer Rack',
+          x: 20,
+          y: 20,
+          size: 4,
+          units: [
+            { id: 'u-node', type: 'node', name: 'ArtNet Node', linkedIp: '10.0.0.25', ports: 4 },
+            { id: 'u-spl', type: 'splitter', name: 'Splitter', ports: 6, ways: 6 },
+          ],
+        },
+      ],
+      cables: [
+        {
+          id: 'c-dmx-art-only',
+          fromId: 'u-node',
+          fromPort: 1,
+          toId: 'u-spl',
+          signal: 'dmx',
+          color: '#F59E0B',
+        },
+      ],
+      labels: [],
+    };
+
+    expect(evaluateCableStatus(layout.cables[0], snap, layout)).toBe('idle');
   });
 });
