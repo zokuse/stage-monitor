@@ -1,6 +1,7 @@
 import snmp, { type SnmpSession, type Varbind } from 'net-snmp';
 import type { DiagnosticSeverity, SwitchPortState, SwitchState, SwitchTarget } from '../../shared/types';
 import { isValidIpv4 } from './netinfo';
+import { clearTpLinkSessionCache, readTpLinkSwitch } from './tplinkHttp';
 
 const OID = {
   sysName: '1.3.6.1.2.1.1.5.0',
@@ -366,11 +367,13 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
 export class SwitchWatcher {
   private targets: SwitchTarget[] = [];
   private data = new Map<string, SwitchState>();
+  private acknowledgedDown = new Set<string>();
   private timer: NodeJS.Timeout | null = null;
   private busy = false;
   private busyAt = 0;
   private activePollId = 0;
   private active = false;
+  private adapterOffline = false;
   private pendingPoll = false;
   private pollGen = 0;
 
@@ -382,6 +385,64 @@ export class SwitchWatcher {
 
   public resetData(): void {
     this.data.clear();
+    this.acknowledgedDown.clear();
+    this.adapterOffline = false;
+  }
+
+  public setAdapterOffline(offline: boolean): void {
+    if (this.adapterOffline === offline) return;
+    this.adapterOffline = offline;
+    if (offline) {
+      this.pendingPoll = false;
+      this.pollGen++;
+      let changed = false;
+      for (const [ip, sw] of this.data.entries()) {
+        if (sw.ok || sw.ports.length > 0 || !sw.stale) {
+          this.data.set(ip, {
+            ...sw,
+            ok: false,
+            stale: true,
+            ports: [],
+            error: 'Monitor adapter link lost',
+          });
+          changed = true;
+        }
+      }
+      if (changed) {
+        this.onChange();
+      }
+    } else if (this.active && this.targets.length > 0) {
+      void this.poll(true);
+    }
+  }
+
+  public acknowledgePortDown(ip: string, portNum?: number): boolean {
+    const sw = this.data.get(ip);
+    if (!sw) return false;
+    let changed = false;
+    const ports = sw.ports.map((p) => {
+      if (portNum !== undefined && p.n !== portNum) return p;
+      const key = `${ip}|${p.n}`;
+      if (!p.up) {
+        this.acknowledgedDown.add(key);
+        if (p.downSince !== null) {
+          changed = true;
+          return { ...p, downSince: null };
+        }
+      }
+      return p;
+    });
+    if (changed) {
+      this.data.set(ip, { ...sw, ports });
+      this.onLog(
+        'info',
+        portNum !== undefined
+          ? `${sw.name || ip}: port ${portNum} marked intentionally unplugged`
+          : `${sw.name || ip}: cleared down port alert(s)`,
+      );
+      this.onChange();
+    }
+    return true;
   }
 
   private stopPolling(): void {
@@ -395,6 +456,7 @@ export class SwitchWatcher {
 
   public start(): void {
     this.active = true;
+    this.adapterOffline = false;
     if (this.targets.length > 0 && !this.timer) {
       this.timer = setInterval(() => void this.poll(), 5000);
       void this.poll(true);
@@ -402,11 +464,14 @@ export class SwitchWatcher {
   }
 
   public setTargets(list: SwitchTarget[]): void {
-    const clean = (list || [])
+    const clean: SwitchTarget[] = (list || [])
       .filter((t) => t && isValidIpv4(t.ip))
-      .map((t) => ({
+      .map((t): SwitchTarget => ({
         ip: t.ip,
         community: String(t.community || 'public').trim().slice(0, 64) || 'public',
+        mode: t.mode === 'tplink-http' ? 'tplink-http' : 'snmp',
+        username: t.username ? String(t.username).trim().slice(0, 64) : undefined,
+        password: t.password !== undefined ? String(t.password).slice(0, 128) : undefined,
       }))
       .slice(0, 32);
 
@@ -420,10 +485,21 @@ export class SwitchWatcher {
 
     this.targets = clean;
     this.pollGen++;
+    const activeIps = new Set(this.targets.map((t) => t.ip));
     for (const ip of Array.from(this.data.keys())) {
-      if (!this.targets.some((t) => t.ip === ip)) {
+      if (!activeIps.has(ip)) {
         this.data.delete(ip);
+        clearTpLinkSessionCache(ip);
       }
+    }
+    for (const ackKey of Array.from(this.acknowledgedDown)) {
+      const ackIp = ackKey.split('|')[0];
+      if (!activeIps.has(ackIp)) {
+        this.acknowledgedDown.delete(ackKey);
+      }
+    }
+    if (this.targets.length === 0) {
+      clearTpLinkSessionCache();
     }
 
     if (this.targets.length > 0) {
@@ -443,7 +519,7 @@ export class SwitchWatcher {
   }
 
   public async poll(force = false): Promise<void> {
-    if (!this.active || this.targets.length === 0) return;
+    if (!this.active || this.adapterOffline || this.targets.length === 0) return;
     if (this.busy && !(force && Date.now() - this.busyAt > 30000)) {
       if (force) this.pendingPoll = true;
       return;
@@ -471,69 +547,108 @@ export class SwitchWatcher {
 
   private async readOne(target: SwitchTarget, gen: number): Promise<void> {
     const prev = this.data.get(target.ip);
+    const isTpLink = target.mode === 'tplink-http';
+    const protoLabel = isTpLink ? 'TP-Link HTTP' : 'SNMP';
+    const fetcher = isTpLink
+      ? readTpLinkSwitch(target.ip, target.username || 'admin', target.password || '')
+      : readSwitch(target.ip, target.community);
+
     const result = await withTimeout<SwitchState>(
-      readSwitch(target.ip, target.community).catch((err): SwitchState => ({
+      fetcher.catch((err): SwitchState => ({
         ip: target.ip,
         ok: false,
+        mode: target.mode || 'snmp',
         ports: [],
         error: err instanceof Error ? err.message : String(err),
       })),
-      45000,
+      isTpLink ? 12000 : 45000,
       {
         ip: target.ip,
         ok: false,
+        mode: target.mode || 'snmp',
         ports: [],
-        error: 'Switch took too long to answer SNMP.',
+        error: isTpLink
+          ? 'TP-Link switch took too long to answer HTTP.'
+          : 'Switch took too long to answer SNMP.',
       },
     );
 
     if (
       !this.active ||
+      this.adapterOffline ||
       this.pollGen !== gen ||
-      !this.targets.some((t) => t.ip === target.ip && t.community === target.community)
+      !this.targets.some(
+        (t) =>
+          t.ip === target.ip &&
+          t.community === target.community &&
+          (t.mode || 'snmp') === (target.mode || 'snmp') &&
+          (t.username || '') === (target.username || '') &&
+          (t.password || '') === (target.password || ''),
+      )
     ) {
       return;
     }
 
-    if (!result.ok && prev && prev.ok) {
-      const misses = (prev.misses || 0) + 1;
+    const current = this.data.get(target.ip) ?? prev;
+    const isAuthFailure = Boolean(
+      !result.ok && result.error && /authentication failed/i.test(result.error),
+    );
+    if (!result.ok && current && current.ok && !isAuthFailure) {
+      const misses = (current.misses || 0) + 1;
       if (misses < 3) {
-        this.data.set(target.ip, { ...prev, misses, stale: true });
+        this.data.set(target.ip, { ...current, misses, stale: true });
         return;
       }
-      this.onLog('warn', `Cannot read switch ${prev.name || target.ip} over SNMP: ${result.error}`);
-    } else if (result.ok && prev && prev.ok) {
-      for (const port of result.ports) {
-        const old = prev.ports.find((p) => p.n === port.n);
-        if (!old) continue;
-        if (old.up && !port.up) {
-          this.onLog('problem', `${result.name || target.ip}: port ${port.n} went down`);
-        } else if (!old.up && port.up) {
-          const spd = port.speed
-            ? ` at ${port.speed >= 1000 ? `${port.speed / 1000} Gb` : `${port.speed} Mb`}`
-            : '';
-          this.onLog('ok', `${result.name || target.ip}: port ${port.n} is up${spd}`);
-        }
-        if (old.up && port.up && old.speed && port.speed && port.speed < old.speed) {
-          this.onLog(
-            'warn',
-            `${result.name || target.ip}: port ${port.n} dropped from ${old.speed} to ${port.speed} Mb`,
-          );
-        }
-        port.prevSpeed =
-          port.speed && old.prevSpeed && port.speed >= old.prevSpeed
-            ? port.speed
-            : old.prevSpeed || old.speed;
-        port.errorsRising = port.inErrors > old.inErrors;
-        port.downSince = !port.up ? old.downSince || (old.up ? Date.now() : null) : null;
+      this.onLog('warn', `Cannot read switch ${current.name || target.ip} over ${protoLabel}: ${result.error}`);
+    } else if (!result.ok && isAuthFailure) {
+      if (!current || current.ok || current.error !== result.error) {
+        this.onLog('warn', `Cannot read switch ${current?.name || target.ip} over ${protoLabel}: ${result.error}`);
       }
     } else if (result.ok) {
-      this.onLog(
-        'ok',
-        `Reading switch ${result.name || target.ip} over SNMP (${result.ports.length} ports)`,
-      );
-    } else if (!prev) {
-      this.onLog('warn', `Cannot read switch ${target.ip} over SNMP: ${result.error}`);
+      const hadPrevOk = Boolean(current && current.ok);
+      for (const port of result.ports) {
+        const old = hadPrevOk ? current!.ports.find((p) => p.n === port.n) : undefined;
+        const ackKey = `${target.ip}|${port.n}`;
+        if (old) {
+          if (old.up && !port.up) {
+            this.onLog('problem', `${result.name || target.ip}: port ${port.n} went down`);
+          } else if (!old.up && port.up) {
+            const spd = port.speed
+              ? ` at ${port.speed >= 1000 ? `${port.speed / 1000} Gb` : `${port.speed} Mb`}`
+              : '';
+            this.onLog('ok', `${result.name || target.ip}: port ${port.n} is up${spd}`);
+          }
+          if (old.up && port.up && old.speed && port.speed && port.speed < old.speed) {
+            this.onLog(
+              'warn',
+              `${result.name || target.ip}: port ${port.n} dropped from ${old.speed} to ${port.speed} Mb`,
+            );
+          }
+          port.prevSpeed =
+            port.speed && old.prevSpeed && port.speed >= old.prevSpeed
+              ? port.speed
+              : old.prevSpeed || old.speed;
+          port.errorsRising = port.inErrors > old.inErrors;
+        }
+        if (port.up) {
+          this.acknowledgedDown.delete(ackKey);
+          port.downSince = null;
+        } else if (this.acknowledgedDown.has(ackKey)) {
+          port.downSince = null;
+        } else if (old) {
+          port.downSince = old.downSince || (old.up ? Date.now() : null);
+        } else {
+          port.downSince = null;
+        }
+      }
+      if (!hadPrevOk) {
+        this.onLog(
+          'ok',
+          `Reading switch ${result.name || target.ip} over ${protoLabel} (${result.ports.length} ports)`,
+        );
+      }
+    } else if (!current) {
+      this.onLog('warn', `Cannot read switch ${target.ip} over ${protoLabel}: ${result.error}`);
     }
 
     if (result.ok) {

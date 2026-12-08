@@ -9,7 +9,7 @@ vi.mock('electron', () => ({
   shell: {},
 }));
 
-import { createEmptyLayout, normalizeLayout, ShowStore } from '../src/main/shows';
+import { createEmptyLayout, normalizeLayout, ShowStore, stripLayoutSecrets } from '../src/main/shows';
 import { buildPdfHtmlReport, buildTextReport } from '../src/main/report';
 import type { MonitorSnapshot } from '../src/shared/types';
 
@@ -233,5 +233,59 @@ describe('ShowStore and normalizeLayout', () => {
     expect(html).toContain('Overall Readiness: OK');
     expect(html).toContain('Dismissed warnings (1)');
     expect(html).toContain('Offline');
+  });
+
+  it('strips switch httpPass secrets from shared templates while keeping local show layout intact', () => {
+    const dir = makeTempDir();
+    const store = new ShowStore(dir);
+    const layout = createEmptyLayout();
+    layout.racks.push({
+      id: 'rk-foh',
+      name: 'FOH',
+      x: 10,
+      y: 10,
+      size: 1,
+      units: [
+        {
+          id: 'sw-sg105e',
+          type: 'switch',
+          name: 'TP-Link TL-SG105E',
+          model: 'tl-sg105e',
+          ports: 5,
+          linkedIp: '2.0.0.1',
+          httpUser: 'admin',
+          httpPass: 'secret123',
+        },
+      ],
+    });
+    store.saveLayout(layout);
+    expect(store.loadLayout().racks[0].units[0].httpPass).toBe('secret123');
+
+    const tplId = store.saveTemplate('Public Lighting Rig', layout);
+    const tpl = store.getTemplate(tplId);
+    expect(tpl?.racks[0].units[0].httpUser).toBe('admin');
+    expect(tpl?.racks[0].units[0].httpPass).toBeUndefined();
+    expect(stripLayoutSecrets(layout).racks[0].units[0].httpPass).toBeUndefined();
+  });
+
+  it('normalizeLayout and stripLayoutSecrets safely tolerate non-object entries in rack units', () => {
+    const dirty = normalizeLayout({
+      racks: [
+        {
+          id: 'r1',
+          name: 'Rack 1',
+          x: 0,
+          y: 0,
+          size: 1,
+          units: [null, 'bad-unit', 42, { id: 'u1', type: 'switch', name: 'SW', ports: 5, httpPass: 'pw' }] as never,
+        },
+      ],
+    });
+    expect(dirty.racks[0].units).toHaveLength(1);
+    const unsafeLayout = {
+      ...createEmptyLayout(),
+      racks: [{ id: 'r1', name: 'R', x: 0, y: 0, size: 1, units: [null as never] }],
+    };
+    expect(() => stripLayoutSecrets(unsafeLayout)).not.toThrow();
   });
 });

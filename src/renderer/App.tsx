@@ -27,9 +27,13 @@ import { SignalMapView } from './map/SignalMapView';
 import {
   evaluateBaselineDiff,
   evaluateRackIssues,
+  switchModelSupportsHttpPoll,
   switchModelSupportsSnmp,
 } from './map/signalMapHelpers';
-import { partitionDismissibleFindings } from '../shared/alerts';
+import {
+  filterFindingsForRigProfile,
+  partitionDismissibleFindings,
+} from '../shared/alerts';
 import { LiveView } from './views/LiveView';
 import { ShowsView } from './views/ShowsView';
 import { timecodeManager, type AudioInputOption } from './timecode/timecodeManager';
@@ -77,16 +81,22 @@ function extractSwitchTargets(layout: ShowLayout): SwitchTarget[] {
   const list: SwitchTarget[] = [];
   for (const rack of layout.racks || []) {
     for (const unit of rack.units || []) {
-      if (
-        unit.type === 'switch' &&
-        unit.linkedIp &&
-        switchModelSupportsSnmp(unit.model) &&
-        !seen.has(unit.linkedIp)
-      ) {
+      if (unit.type !== 'switch' || !unit.linkedIp || seen.has(unit.linkedIp)) continue;
+      if (switchModelSupportsHttpPoll(unit.model) && unit.httpPass) {
         seen.add(unit.linkedIp);
         list.push({
           ip: unit.linkedIp,
           community: unit.community || 'public',
+          mode: 'tplink-http',
+          username: unit.httpUser || 'admin',
+          password: unit.httpPass,
+        });
+      } else if (switchModelSupportsSnmp(unit.model)) {
+        seen.add(unit.linkedIp);
+        list.push({
+          ip: unit.linkedIp,
+          community: unit.community || 'public',
+          mode: 'snmp',
         });
       }
     }
@@ -187,9 +197,11 @@ export const App: React.FC = () => {
   const [selectedName, setSelectedName] = useState<string>(() => readStoredString('sm.lastNic'));
   const [autoStart, setAutoStart] = useState<boolean>(() => readStoredFlag('sm.autoStart'));
   const [alertMuted, setAlertMuted] = useState<boolean>(() => readStoredFlag('sm.alertMuted'));
-  const [theme, setTheme] = useState<'dark' | 'daylight'>(() =>
-    readStoredString('sm.theme') === 'daylight' ? 'daylight' : 'dark',
+  const [rigProfile, setRigProfile] = useState<'all' | 'lighting'>(() =>
+    readStoredString('sm.rigProfile') === 'lighting' ? 'lighting' : 'all',
   );
+  const rigProfileRef = useRef<'all' | 'lighting'>(rigProfile);
+  rigProfileRef.current = rigProfile;
   const [refreshing, setRefreshing] = useState(false);
   const [snapshot, setSnapshot] = useState<MonitorSnapshot | null>(null);
   const [steps, setSteps] = useState<Record<CheckStepId, CheckProgress>>(initialSteps);
@@ -544,19 +556,11 @@ export const App: React.FC = () => {
     [syncSwitchTargets],
   );
 
-  useEffect(() => {
-    if (theme === 'daylight') {
-      document.documentElement.dataset.theme = 'daylight';
-    } else {
-      delete document.documentElement.dataset.theme;
-    }
-  }, [theme]);
-
-  const handleToggleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const next = prev === 'daylight' ? 'dark' : 'daylight';
+  const handleToggleRigProfile = useCallback(() => {
+    setRigProfile((prev) => {
+      const next = prev === 'lighting' ? 'all' : 'lighting';
       try {
-        localStorage.setItem('sm.theme', next);
+        localStorage.setItem('sm.rigProfile', next);
       } catch {
         // ignore
       }
@@ -700,7 +704,10 @@ export const App: React.FC = () => {
         ? evaluateBaselineDiff(result.snapshot, curLayout.baseline)
         : [];
       const postSev = partitionDismissibleFindings(
-        [...result.snapshot.findings, ...rackIssues, ...baseDiffs],
+        filterFindingsForRigProfile(
+          [...result.snapshot.findings, ...rackIssues, ...baseDiffs],
+          rigProfileRef.current,
+        ),
         curLayout.dismissedWarnings,
       ).overallSeverity;
       if (returnView === 'devices') {
@@ -949,11 +956,14 @@ export const App: React.FC = () => {
   const partitionedHealth = useMemo(() => {
     if (!snapshot) return { activeCount: 0, overallSeverity: 'ok' as DiagnosticSeverity };
     const part = partitionDismissibleFindings(
-      [...snapshot.findings, ...extraLayoutFindings],
+      filterFindingsForRigProfile(
+        [...snapshot.findings, ...extraLayoutFindings],
+        rigProfile,
+      ),
       layout.dismissedWarnings,
     );
     return { activeCount: part.active.length, overallSeverity: part.overallSeverity };
-  }, [extraLayoutFindings, layout.dismissedWarnings, snapshot]);
+  }, [extraLayoutFindings, layout.dismissedWarnings, rigProfile, snapshot]);
 
   return (
     <div className={`app-shell ${dmxTarget ? 'dmx-open' : ''}`}>
@@ -969,8 +979,6 @@ export const App: React.FC = () => {
           isScanning={view === 'scanning'}
           alertMuted={alertMuted}
           onToggleAlertMuted={handleToggleAlertMuted}
-          theme={theme}
-          onToggleTheme={handleToggleTheme}
           onToggleShowMode={handleToggleShowMode}
           updateState={updateState}
           onCheckUpdates={handleCheckUpdates}
@@ -1008,6 +1016,8 @@ export const App: React.FC = () => {
           snapshot={snapshot}
           extraFindings={extraLayoutFindings}
           dismissedWarnings={layout.dismissedWarnings}
+          rigProfile={rigProfile}
+          onToggleRigProfile={handleToggleRigProfile}
           onDismissWarning={handleDismissWarning}
           onRestoreWarning={handleRestoreWarning}
           onRestoreWarnings={handleRestoreWarnings}
@@ -1030,6 +1040,8 @@ export const App: React.FC = () => {
           activeShowName={activeShowName}
           alertMuted={alertMuted}
           onToggleAlertMuted={handleToggleAlertMuted}
+          rigProfile={rigProfile}
+          onToggleRigProfile={handleToggleRigProfile}
           onChangeLayout={handleLayoutChange}
           onDismissWarning={handleDismissWarning}
           onRestoreWarning={handleRestoreWarning}

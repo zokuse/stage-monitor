@@ -15,6 +15,7 @@ import type {
   SwitchState,
   TimecodeSnapshot,
 } from '../../shared/types';
+import { isLightingConsoleDevice } from './classifier';
 
 export interface DiagnosticsInput {
   iface: NetworkInterfaceInfo | null;
@@ -417,19 +418,102 @@ export function evaluateDiagnostics(input: DiagnosticsInput): DiagnosticsOutput 
 
   for (const dev of devices) {
     if (!dev.artnet) continue;
+    let outIdx = 0;
     for (const p of dev.artnet.ports) {
+      if (p.canOutput) outIdx++;
+      const portLabel = p.canOutput ? outIdx : p.port + 1;
       if (p.merging) {
         findings.push({
           id: `lighting-merging-${dev.ip}-${p.bindIndex}-${p.port}`,
           category: 'lighting',
           severity: 'warn',
           title: `${dev.artnet.shortName || dev.ip} is merging universe ${p.outUniverse}`,
-          summary: `Art-Net node ${dev.ip} port ${p.port + 1} reports active HTP/LTP merging.`,
+          summary: `Art-Net node ${dev.ip} port ${portLabel} reports active HTP/LTP merging.`,
           why: 'Unexpected merging usually means two consoles are transmitting to the same node port simultaneously.',
           remediation: ['Confirm whether dual-source merging is intentional for this fixture universe.'],
           affectedIps: [dev.ip],
         });
       }
+      if (p.canOutput && p.outputDropped && !adapterOffline && dev.online) {
+        findings.push({
+          id: `lighting-port-drop-${dev.ip}-${p.bindIndex}-${p.port}`,
+          category: 'lighting',
+          severity: liveMode ? 'problem' : 'warn',
+          title: `${dev.artnet.shortName || dev.ip} Port ${portLabel} (U${p.outUniverse}) stopped outputting DMX`,
+          summary: `ArtPollReply from ${dev.ip} reports Port ${portLabel} transitioned from Active to Idle.`,
+          why: 'The DMX output on this node port dropped while the node remained reachable (universe disabled on console, session lost, or Art-Net routing changed).',
+          remediation: [
+            `Check universe ${p.outUniverse} output routing on the lighting console.`,
+            'Confirm the console is still in session and transmitting to this node.',
+          ],
+          affectedIps: [dev.ip],
+        });
+      }
+    }
+  }
+
+  // Console DMX output watchdog: PC still responds to ping, but all previously active DMX universes stopped
+  if (!adapterOffline) {
+    for (const dev of devices) {
+      if (dev.isSelf || !dev.online || dev.missedProbes > 0) continue;
+      if (!isLightingConsoleDevice(dev)) continue;
+      const artList = artnetFlows.filter((f) => f.src === dev.ip);
+      const sacnList = sacnFlows.filter((f) => f.src === dev.ip && !f.terminated);
+      const totalFlows = artList.length + sacnList.length;
+      const activeFlows = artList.filter((f) => f.active).length + sacnList.filter((f) => f.active).length;
+      if (totalFlows > 0 && activeFlows === 0) {
+        findings.push({
+          id: `console-output-stopped-${dev.ip}`,
+          category: 'lighting',
+          severity: liveMode ? 'problem' : 'warn',
+          title: `${dev.displayName} stopped all DMX output (PC still online)`,
+          summary: `${dev.ip} is still reachable on the network, but all ${totalFlows} previously active DMX universe(s) stopped transmitting.`,
+          why: 'When a console PC stays online while DMX packets stop, the lighting application (such as grandMA2 onPC) may have crashed, frozen, left its session, or turned off Art-Net/sACN output.',
+          remediation: [
+            'Check the lighting console application / session state on this host.',
+            'Verify Network Protocols (Art-Net / sACN output enabled) and Windows Firewall.',
+          ],
+          affectedIps: [dev.ip],
+        });
+      }
+    }
+
+    // Smart Unicast Art-Net vs Port Mirroring check
+    // Keep recently seen local Art-Net universes inside a 5.5s grace window so stopping Broadcast Art-Net
+    // does not falsely fire "Unicast Art-Net active" alongside "Art-Net stopped" before node ArtPollReply clears.
+    const receivedArtUniverses = new Set(
+      artnetFlows.filter((f) => f.active || f.age < 5500).map((f) => f.universe),
+    );
+    const unicastNodes: Array<{ ip: string; universes: number[] }> = [];
+    for (const dev of devices) {
+      if (!dev.online || !dev.artnet) continue;
+      const activeOut = dev.artnet.ports
+        .filter((p) => p.canOutput && p.outputActive && !p.outputSacn)
+        .map((p) => p.outUniverse)
+        .filter((u) => !receivedArtUniverses.has(u));
+      if (activeOut.length > 0) {
+        unicastNodes.push({ ip: dev.ip, universes: Array.from(new Set(activeOut)) });
+      }
+    }
+    if (unicastNodes.length > 0) {
+      const unis = Array.from(new Set(unicastNodes.flatMap((n) => n.universes)))
+        .sort((a, b) => a - b)
+        .slice(0, 8)
+        .map((u) => `U${u}`)
+        .join(', ');
+      findings.push({
+        id: 'lighting-artnet-unicast-detected',
+        category: 'lighting',
+        severity: 'info',
+        title: `Unicast Art-Net active on ${unicastNodes.length} node(s) (not mirrored to this PC)`,
+        summary: `Node output port(s) report active DMX (${unis}), while this laptop receives no matching ArtDMX frames.`,
+        why: 'Unicast Art-Net is switched directly from console to node; passive monitors on another switch port only see ArtDMX frames when using Broadcast or switch Port Mirroring.',
+        remediation: [
+          'Per-port Active, Merge, and Drop telemetry via ArtPollReply still monitors normally without mirroring.',
+          'Enable Port Mirroring on your switch (e.g. TL-SG105E) toward this laptop if you also want live 512ch DMX Viewer waveforms.',
+        ],
+        affectedIps: unicastNodes.map((n) => n.ip),
+      });
     }
   }
 
@@ -607,18 +691,24 @@ export function evaluateDiagnostics(input: DiagnosticsInput): DiagnosticsOutput 
     });
   }
 
-  // 7. Managed Switches (SNMP)
+  // 7. Managed & HTTP-Polled Switches (SNMP + TP-Link Easy Smart)
   for (const sw of switches) {
+    const isTpLink = sw.mode === 'tplink-http';
     if (!sw.ok) {
       if (!adapterOffline) {
         findings.push({
           id: `switch-unreachable-${sw.ip}`,
           category: 'switches',
           severity: 'warn',
-          title: `SNMP switch unreachable: ${sw.name || sw.ip}`,
-          summary: sw.error || `Cannot poll ${sw.ip} over SNMP v2c.`,
-          why: 'Switch port health, link speed, and PoE monitoring are unavailable for this switch.',
-          remediation: ['Verify SNMP v2c read community and management IP reachability.'],
+          title: `${isTpLink ? 'TP-Link switch' : 'SNMP switch'} unreachable: ${sw.name || sw.ip}`,
+          summary: sw.error || `Cannot poll ${sw.ip} over ${isTpLink ? 'TP-Link HTTP Web UI' : 'SNMP v2c'}.`,
+          why: 'Switch port health, link speed, and error monitoring are unavailable for this switch.',
+          remediation: isTpLink
+            ? [
+                'Verify the TP-Link Web UI username/password in Inspector and ensure http://' + sw.ip + '/ is reachable.',
+                'If another browser tab is logged into the switch Web UI, close or log out of that tab.',
+              ]
+            : ['Verify SNMP v2c read community and management IP reachability.'],
           affectedIps: [sw.ip],
         });
       }
@@ -728,7 +818,7 @@ export function evaluateDiagnostics(input: DiagnosticsInput): DiagnosticsOutput 
     {
       id: 'switches',
       title: 'Switches',
-      subtitle: 'SNMP v2c Port & PoE Health',
+      subtitle: 'SNMP & Switch Port Health',
       okHeadline:
         switches.length > 0
           ? `${switches.filter((s) => s.ok).length}/${switches.length} switch(es) healthy`

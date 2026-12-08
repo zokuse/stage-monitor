@@ -5,6 +5,7 @@ type SessionReply = {
   sysDescr?: string;
   fail?: boolean;
   delayMs?: number;
+  portUp?: boolean;
 };
 
 const replyByCommunity = new Map<string, SessionReply>();
@@ -46,7 +47,7 @@ vi.mock('net-snmp', () => {
             if (oid === '1.3.6.1.2.1.2.2.1.2') {
               feed([{ oid: '1.3.6.1.2.1.2.2.1.2.1', value: 'Gi1' }]);
             } else if (oid === '1.3.6.1.2.1.2.2.1.8') {
-              feed([{ oid: '1.3.6.1.2.1.2.2.1.8.1', value: 1 }]);
+              feed([{ oid: '1.3.6.1.2.1.2.2.1.8.1', value: cfg.portUp === false ? 2 : 1 }]);
             } else if (oid === '1.3.6.1.2.1.2.2.1.5') {
               feed([{ oid: '1.3.6.1.2.1.2.2.1.5.1', value: 1000000000 }]);
             }
@@ -59,6 +60,7 @@ vi.mock('net-snmp', () => {
 });
 
 import { SwitchWatcher } from '../src/main/engine/snmp';
+import { isTpLinkLoginWall, parseTpLinkPortStatsHtml } from '../src/main/engine/tplinkHttp';
 
 describe('SwitchWatcher lifecycle, community fallback & hysteresis', () => {
   afterEach(() => {
@@ -118,5 +120,116 @@ describe('SwitchWatcher lifecycle, community fallback & hysteresis', () => {
     expect(watcher.list()[0]?.ok).toBe(false);
 
     watcher.stop();
+  });
+
+  it('parses TP-Link TL-SG105E PortStatisticsRpm.htm arrays and rejects login walls', () => {
+    const statsHtml = `
+      <script>
+        var max_port_num = 5;
+        var state = [1,1,1,1,1];
+        var link_status = [6,5,0,3,6];
+        var pkts = [
+          1200, 0, 1180, 0,
+          900, 2, 850, 3,
+          0, 0, 0, 0,
+          100, 0, 99, 0,
+          5000, 0, 4900, 1
+        ];
+      </script>
+    `;
+    const parsed = parseTpLinkPortStatsHtml(statsHtml);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.ports).toHaveLength(5);
+    expect(parsed!.ports[0]).toMatchObject({ n: 1, up: true, speed: 1000, inErrors: 0 });
+    expect(parsed!.ports[1]).toMatchObject({ n: 2, up: true, speed: 100, inErrors: 5 });
+    expect(parsed!.ports[2]).toMatchObject({ n: 3, up: false, speed: null });
+    expect(parsed!.ports[3]).toMatchObject({ n: 4, up: true, speed: 10 });
+    expect(parsed!.ports[4]).toMatchObject({ n: 5, up: true, speed: 1000, inErrors: 1 });
+
+    const loginHtml = `<html><form action="logon.cgi"><input type="password" name="password"></form></html>`;
+    expect(isTpLinkLoginWall(loginHtml)).toBe(true);
+    expect(parseTpLinkPortStatsHtml(loginHtml)).toBeNull();
+
+    // Trailing comma arrays common in TP-Link C-CGI templates must not invent extra ports
+    const trailingCommaHtml = `
+      <script>
+        var state = [1,1,1,1,1,];
+        var link_status = [6,5,0,3,6,];
+        var pkts = [10,0,10,0, 20,1,20,0, 0,0,0,0, 5,0,5,0, 99,0,99,0, ];
+      </script>
+    `;
+    const trailingParsed = parseTpLinkPortStatsHtml(trailingCommaHtml);
+    expect(trailingParsed).not.toBeNull();
+    expect(trailingParsed!.ports).toHaveLength(5);
+    expect(trailingParsed!.ports[4]).toMatchObject({ n: 5, up: true, speed: 1000, inErrors: 0 });
+  });
+
+  it('acknowledges intentionally unplugged ports to clear downSince until link returns and drops again', async () => {
+    replyByCommunity.set('acktest', { sysName: 'Rack-SW', fail: false, portUp: true });
+    const watcher = new SwitchWatcher(() => {}, () => {});
+    watcher.start();
+    watcher.setTargets([{ ip: '10.0.0.9', community: 'acktest' }]);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(watcher.list()[0]?.ports[0]?.up).toBe(true);
+
+    // Drop port -> downSince latched
+    replyByCommunity.set('acktest', { sysName: 'Rack-SW', fail: false, portUp: false });
+    await watcher.poll(true);
+    expect(watcher.list()[0]?.ports[0]?.up).toBe(false);
+    expect(watcher.list()[0]?.ports[0]?.downSince).not.toBeNull();
+
+    // Acknowledge intentional unplug -> cleared & stays clear across subsequent down polls
+    expect(watcher.acknowledgePortDown('10.0.0.9', 1)).toBe(true);
+    expect(watcher.list()[0]?.ports[0]?.downSince).toBeNull();
+    await watcher.poll(true);
+    expect(watcher.list()[0]?.ports[0]?.downSince).toBeNull();
+
+    // Plug back in then drop again -> re-arms and flags downSince
+    replyByCommunity.set('acktest', { sysName: 'Rack-SW', fail: false, portUp: true });
+    await watcher.poll(true);
+    expect(watcher.list()[0]?.ports[0]?.up).toBe(true);
+    replyByCommunity.set('acktest', { sysName: 'Rack-SW', fail: false, portUp: false });
+    await watcher.poll(true);
+    expect(watcher.list()[0]?.ports[0]?.downSince).not.toBeNull();
+
+    // Monitor adapter offline clears stale green/red port telemetry immediately
+    watcher.setAdapterOffline(true);
+    expect(watcher.list()[0]?.ok).toBe(false);
+    expect(watcher.list()[0]?.ports).toHaveLength(0);
+
+    // Plug monitor adapter back in -> immediately re-polls fresh port state
+    replyByCommunity.set('acktest', { sysName: 'Rack-SW', fail: false, portUp: true });
+    watcher.setAdapterOffline(false);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(watcher.list()[0]?.ok).toBe(true);
+    expect(watcher.list()[0]?.ports[0]?.up).toBe(true);
+
+    // Drop again after recovery, ack it, go offline & recover with port UP, then drop again -> must re-arm
+    replyByCommunity.set('acktest', { sysName: 'Rack-SW', fail: false, portUp: false });
+    await watcher.poll(true);
+    expect(watcher.acknowledgePortDown('10.0.0.9', 1)).toBe(true);
+    watcher.setAdapterOffline(true);
+    replyByCommunity.set('acktest', { sysName: 'Rack-SW', fail: false, portUp: true });
+    watcher.setAdapterOffline(false);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(watcher.list()[0]?.ports[0]?.up).toBe(true);
+    replyByCommunity.set('acktest', { sysName: 'Rack-SW', fail: false, portUp: false });
+    await watcher.poll(true);
+    expect(watcher.list()[0]?.ports[0]?.downSince).not.toBeNull();
+
+    // Switching targets prunes old switch state
+    watcher.setTargets([]);
+    expect(watcher.list()).toHaveLength(0);
+
+    watcher.stop();
+  });
+
+  it('ignores TP-Link 7-entry speed legend link_info array when link_status and pkts are absent', () => {
+    const legendHtml = `
+      <script>
+        var link_info = ["Link Down", "Auto", "10Half", "10Full", "100Half", "100Full", "1000Full"];
+      </script>
+    `;
+    expect(parseTpLinkPortStatsHtml(legendHtml)).toBeNull();
   });
 });

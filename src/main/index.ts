@@ -23,7 +23,7 @@ import type {
 import { NetworkMonitor } from './engine/monitor';
 import { isValidIpv4, listInterfaces, warmOuiCache } from './engine/netinfo';
 import { buildPdfHtmlReport, buildTextReport } from './report';
-import { ShowStore } from './shows';
+import { ShowStore, stripLayoutSecrets } from './shows';
 import { AppUpdaterManager } from './updater';
 
 app.setName('StageMonitor');
@@ -447,6 +447,12 @@ function bootstrapMain(): void {
     }
   });
 
+  ipcMain.handle('snmp:ackPort', (_event, ip: string, portNum?: number) => {
+    if (typeof ip !== 'string' || !ip) return false;
+    const p = typeof portNum === 'number' && Number.isInteger(portNum) ? portNum : undefined;
+    return monitor.acknowledgeSwitchPort(ip, p);
+  });
+
   ipcMain.handle('mic:access', async () => {
     if (process.platform !== 'darwin') return true;
     const status = systemPreferences.getMediaAccessStatus('microphone');
@@ -596,7 +602,7 @@ function bootstrapMain(): void {
     }
 
     const snap = monitor.snapshot();
-    const layout = getStore().loadLayout();
+    const layout = stripLayoutSecrets(getStore().loadLayout());
     const ext = format === 'pdf' ? 'pdf' : format === 'json' ? 'json' : 'txt';
     const filterName =
       format === 'pdf' ? 'PDF Document' : format === 'json' ? 'JSON Data' : 'Text Report';

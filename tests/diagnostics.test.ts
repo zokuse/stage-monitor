@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { evaluateDiagnostics } from '../src/main/engine/diagnostics';
-import { classifyProtocolListener } from '../src/shared/alerts';
+import { isLightingConsoleDevice } from '../src/main/engine/classifier';
+import { classifyProtocolListener, filterFindingsForRigProfile } from '../src/shared/alerts';
 import type {
   DiscoveredDevice,
   NetworkInterfaceInfo,
@@ -336,5 +337,193 @@ describe('evaluateDiagnostics', () => {
     expect(classifyProtocolListener(base).badgeClass).toBe('badge-neutral');
     expect(classifyProtocolListener({ ...base, listening: false, errors: ['EADDRINUSE busy'] }).badgeClass).toBe('badge-warn');
     expect(classifyProtocolListener({ ...base, listening: false, errors: ['EACCES permission denied'] }).badgeClass).toBe('badge-problem');
+  });
+
+  it('flags 8-port Art-Net output drop, console output stop while PC online, and Unicast Art-Net info', () => {
+    const iface = makeIface({ address: '2.0.0.3', netmask: '255.0.0.0', network: '2.0.0.0', broadcast: '2.255.255.255', prefix: 8 });
+    const ma2 = makeDevice({
+      ip: '2.0.0.2',
+      online: true,
+      kind: 'console',
+      department: 'lighting',
+      displayName: 'grandMA2 onPC',
+      seenBy: { ping: true, artnetDmx: true },
+    });
+    const node8 = makeDevice({
+      ip: '2.0.0.4',
+      online: true,
+      kind: 'node',
+      department: 'lighting',
+      displayName: 'Backstage Node 8',
+      seenBy: { artnetReply: true },
+      artnet: {
+        shortName: 'Node-8',
+        longName: 'Backstage 8 Port Node',
+        nodeReport: '#0001 Power On OK',
+        style: 'node',
+        oem: 0,
+        esta: 0,
+        mac: '00:11:22:33:44:99',
+        lastReply: Date.now(),
+        ports: [
+          {
+            port: 0,
+            bindIndex: 1,
+            canOutput: true,
+            canInput: false,
+            portType: 0,
+            outUniverse: 0,
+            inUniverse: 0,
+            outputActive: true,
+            merging: false,
+            outputSacn: false,
+            inputActive: false,
+          },
+          {
+            port: 1,
+            bindIndex: 2,
+            canOutput: true,
+            canInput: false,
+            portType: 0,
+            outUniverse: 5,
+            inUniverse: 5,
+            outputActive: false,
+            outputDropped: true,
+            merging: false,
+            outputSacn: false,
+            inputActive: false,
+          },
+        ],
+      },
+    });
+
+    const res = evaluateDiagnostics({
+      iface,
+      allInterfaces: [iface],
+      devices: [ma2, node8],
+      artnetFlows: [
+        { src: '2.0.0.2', universe: 0, rate: 0, total: 100, active: false, firstSeen: 1000, lastSeen: 1000, age: 6000, seqJumps: 0 },
+      ],
+      portChecks: cleanPorts,
+      scan: cleanScan,
+      liveMode: true,
+    });
+
+    const ids = res.findings.map((f) => f.id);
+    expect(ids).toContain('lighting-port-drop-2.0.0.4-2-1');
+    expect(ids).toContain('console-output-stopped-2.0.0.2');
+    expect(ids).toContain('lighting-artnet-unicast-detected');
+    expect(res.findings.find((f) => f.id === 'lighting-artnet-unicast-detected')?.severity).toBe('info');
+    expect(res.findings.find((f) => f.id === 'lighting-port-drop-2.0.0.4-2-1')?.title).toContain('Port 2');
+  });
+
+  it('prevents false console/unicast/input-drop alerts and aligns rigProfile lighting focus filtering', () => {
+    const iface = makeIface({ address: '2.0.0.3', netmask: '255.0.0.0', network: '2.0.0.0', broadcast: '2.255.255.255', prefix: 8 });
+    expect(isLightingConsoleDevice(makeDevice({ label: 'grandMA2' }))).toBe(true);
+    expect(isLightingConsoleDevice(makeDevice({ hostName: 'MA3onPC' }))).toBe(true);
+    expect(isLightingConsoleDevice(makeDevice({ label: 'Hog4' }))).toBe(true);
+    expect(isLightingConsoleDevice(makeDevice({ label: 'MagicQPC' }))).toBe(true);
+
+    const ma2Unplugged = makeDevice({
+      ip: '2.0.0.2',
+      online: true,
+      missedProbes: 1,
+      kind: 'console',
+      department: 'lighting',
+      displayName: 'grandMA2 onPC',
+    });
+    const nodeInputReconfig = makeDevice({
+      ip: '2.0.0.4',
+      online: true,
+      kind: 'node',
+      department: 'lighting',
+      artnet: {
+        shortName: 'Node-8',
+        longName: 'Backstage Node',
+        nodeReport: '#0001 OK',
+        style: 'node',
+        oem: 0,
+        esta: 0,
+        mac: '00:11:22:33:44:99',
+        lastReply: Date.now(),
+        ports: [
+          {
+            port: 0,
+            bindIndex: 1,
+            canOutput: false,
+            canInput: true,
+            portType: 0,
+            outUniverse: 0,
+            inUniverse: 0,
+            outputActive: false,
+            outputDropped: true,
+            merging: false,
+            outputSacn: false,
+            inputActive: true,
+          },
+          {
+            port: 1,
+            bindIndex: 1,
+            canOutput: true,
+            canInput: false,
+            portType: 0,
+            outUniverse: 1,
+            inUniverse: 0,
+            outputActive: true,
+            merging: false,
+            outputSacn: false,
+            inputActive: false,
+          },
+        ],
+      },
+    });
+
+    const res = evaluateDiagnostics({
+      iface,
+      allInterfaces: [iface],
+      devices: [ma2Unplugged, nodeInputReconfig],
+      artnetFlows: [
+        // Recently stopped Broadcast Art-Net on U1 should suppress false Unicast detection inside 8s grace
+        { src: '2.0.0.2', universe: 1, rate: 0, total: 120, active: false, firstSeen: 1000, lastSeen: 5000, age: 4500, seqJumps: 0 },
+      ],
+      ptpClocks: [
+        { version: 1, domain: '_DFLT', src: '2.0.0.50', grandmaster: null, stopped: true, count: 10, firstSeen: 1000, lastSeen: 2000, age: 6000 },
+      ],
+      portChecks: cleanPorts,
+      scan: cleanScan,
+      liveMode: true,
+    });
+
+    const ids = res.findings.map((f) => f.id);
+    expect(ids).not.toContain('console-output-stopped-2.0.0.2');
+    expect(ids).not.toContain('lighting-port-drop-2.0.0.4-1-0');
+    expect(ids).not.toContain('lighting-artnet-unicast-detected');
+
+    const lightingFiltered = filterFindingsForRigProfile(
+      [
+        ...res.findings,
+        {
+          id: 'sound-ptp-stopped',
+          category: 'sound',
+          severity: 'warn',
+          title: 'PTP stopped',
+          summary: 's',
+          why: 'w',
+          remediation: [],
+        },
+        {
+          id: 'sound-dante-offline',
+          category: 'sound',
+          severity: 'problem',
+          title: 'Dante offline',
+          summary: 's',
+          why: 'w',
+          remediation: [],
+        },
+      ],
+      'lighting',
+    );
+    expect(lightingFiltered.some((f) => f.id === 'sound-ptp-stopped')).toBe(false);
+    expect(lightingFiltered.some((f) => f.id === 'sound-dante-offline')).toBe(true);
   });
 });

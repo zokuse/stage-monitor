@@ -48,6 +48,7 @@ export interface ArtNetPortInfo {
   outUniverse: number;
   inUniverse: number;
   outputActive: boolean;
+  outputDropped?: boolean;
   merging: boolean;
   outputSacn: boolean;
   inputActive: boolean;
@@ -259,10 +260,15 @@ export interface ProtocolStat {
   ops: Record<string, number>;
 }
 
-// SNMP switch monitoring
+// Switch monitoring (SNMP & TP-Link Easy Smart HTTP)
+export type SwitchPollMode = 'snmp' | 'tplink-http';
+
 export interface SwitchTarget {
   ip: string;
   community: string;
+  mode?: SwitchPollMode;
+  username?: string;
+  password?: string;
 }
 
 export interface SwitchPortState {
@@ -281,6 +287,7 @@ export interface SwitchPortState {
 export interface SwitchState {
   ip: string;
   ok: boolean;
+  mode?: SwitchPollMode;
   name?: string;
   descr?: string;
   ports: SwitchPortState[];
@@ -384,6 +391,8 @@ export interface RackUnit {
   ways?: number;
   linkedIp?: string;
   community?: string;
+  httpUser?: string;
+  httpPass?: string;
   color?: string;
 }
 
@@ -687,6 +696,7 @@ export interface StageMonitorApi {
   onArtTimecode: (cb: (info: ArtTimecodeInfo) => void) => () => void;
   setSwitches: (list: SwitchTarget[]) => Promise<boolean>;
   sweepSnmp: (community?: string) => Promise<DiscoveredSwitch[]>;
+  acknowledgeSwitchPort: (ip: string, portNum?: number) => Promise<boolean>;
   openDeviceWebUi: (ip: string) => Promise<boolean>;
   requestMicAccess: () => Promise<boolean>;
   pickImage: () => Promise<PickedImageResult | null>;

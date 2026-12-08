@@ -15,7 +15,10 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
-import { partitionDismissibleFindings } from '../../shared/alerts';
+import {
+  filterFindingsForRigProfile,
+  partitionDismissibleFindings,
+} from '../../shared/alerts';
 import type {
   DiagnosticCategoryId,
   DiagnosticFinding,
@@ -29,6 +32,8 @@ interface ResultsViewProps {
   snapshot: MonitorSnapshot;
   extraFindings?: DiagnosticFinding[];
   dismissedWarnings?: string[];
+  rigProfile?: 'all' | 'lighting';
+  onToggleRigProfile?: () => void;
   onDismissWarning?: (id: string) => void;
   onRestoreWarning?: (id: string) => void;
   onRestoreWarnings?: () => void;
@@ -76,6 +81,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   snapshot,
   extraFindings = [],
   dismissedWarnings = [],
+  rigProfile = 'all',
+  onToggleRigProfile,
   onDismissWarning,
   onRestoreWarning,
   onRestoreWarnings,
@@ -123,21 +130,45 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   } = useMemo(
     () =>
       partitionDismissibleFindings(
-        [...snapshot.findings, ...extraFindings],
+        filterFindingsForRigProfile(
+          [...snapshot.findings, ...extraFindings],
+          rigProfile,
+        ),
         dismissedWarnings,
       ),
-    [dismissedWarnings, extraFindings, snapshot.findings],
+    [dismissedWarnings, extraFindings, rigProfile, snapshot.findings],
   );
 
+  const visibleCategories = useMemo(() => {
+    if (rigProfile !== 'lighting') return snapshot.categories;
+    return snapshot.categories.filter(
+      (cat) =>
+        cat.id !== 'sound' ||
+        activeFindings.some((f) => f.category === 'sound') ||
+        dismissedFindings.some((f) => f.category === 'sound'),
+    );
+  }, [activeFindings, dismissedFindings, rigProfile, snapshot.categories]);
+
+  const effectiveCategory: DiagnosticCategoryId | 'all' =
+    selectedCategory !== 'all' && !visibleCategories.some((c) => c.id === selectedCategory)
+      ? 'all'
+      : selectedCategory;
+
+  useEffect(() => {
+    if (effectiveCategory !== selectedCategory) {
+      setSelectedCategory('all');
+    }
+  }, [effectiveCategory, selectedCategory]);
+
   const filteredFindings = useMemo(() => {
-    if (selectedCategory === 'all') return activeFindings;
-    return activeFindings.filter((f) => f.category === selectedCategory);
-  }, [activeFindings, selectedCategory]);
+    if (effectiveCategory === 'all') return activeFindings;
+    return activeFindings.filter((f) => f.category === effectiveCategory);
+  }, [activeFindings, effectiveCategory]);
 
   const filteredDismissedCount = useMemo(() => {
-    if (selectedCategory === 'all') return dismissedFindings.length;
-    return dismissedFindings.filter((f) => f.category === selectedCategory).length;
-  }, [dismissedFindings, selectedCategory]);
+    if (effectiveCategory === 'all') return dismissedFindings.length;
+    return dismissedFindings.filter((f) => f.category === effectiveCategory).length;
+  }, [dismissedFindings, effectiveCategory]);
 
   const senderRows = useMemo<SenderRow[]>(() => {
     const rows: SenderRow[] = [];
@@ -379,8 +410,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       </section>
 
       <section className="category-grid">
-        {snapshot.categories.map((cat) => {
-          const isActive = selectedCategory === cat.id;
+        {visibleCategories.map((cat) => {
+          const isActive = effectiveCategory === cat.id;
           const catActive = activeFindings.filter((f) => f.category === cat.id);
           const catSeverity: DiagnosticSeverity = catActive.some((f) => f.severity === 'problem')
             ? 'problem'
@@ -422,6 +453,20 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       <div className="section-head" style={{ marginTop: 6 }}>
         <h2 style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span>Diagnostic Findings ({filteredFindings.length})</span>
+          {onToggleRigProfile && (
+            <button
+              type="button"
+              className={`pill-btn ${rigProfile === 'lighting' ? 'active' : ''}`}
+              onClick={onToggleRigProfile}
+              title={
+                rigProfile === 'lighting'
+                  ? 'Lighting Focus active (Lighting, OSC & Switches) — click to show all categories'
+                  : 'Hide idle Sound noise when focusing on Lighting & OSC'
+              }
+            >
+              {rigProfile === 'lighting' ? 'Lighting Focus' : 'All Systems'}
+            </button>
+          )}
           {filteredFindings.length > 1 && (
             <button
               type="button"
@@ -431,7 +476,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               {allExpanded ? 'Collapse all' : 'Expand all'}
             </button>
           )}
-          {selectedCategory !== 'all' && (
+          {effectiveCategory !== 'all' && (
             <button
               type="button"
               className="btn btn-sm btn-ghost"
@@ -480,6 +525,22 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                       <X size={12} /> Dismiss
                     </button>
                   )}
+                  {(() => {
+                    const m = /^switch-port-down-(\d+\.\d+\.\d+\.\d+)-(\d+)$/.exec(f.id);
+                    if (!m) return null;
+                    return (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost finding-dismiss-btn"
+                        title="Acknowledge intentional unplug and clear red LED on switch"
+                        onClick={() =>
+                          void window.stageMonitor?.acknowledgeSwitchPort?.(m[1], Number(m[2]))
+                        }
+                      >
+                        Mark Unplugged
+                      </button>
+                    );
+                  })()}
                 </div>
                 <div style={{ marginTop: 6, color: 'var(--text-muted)', fontSize: 13 }}>
                   {f.summary}

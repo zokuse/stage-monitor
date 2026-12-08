@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
   ExternalLink,
+  Eye,
   EyeOff,
   Pin,
   PinOff,
@@ -23,6 +24,7 @@ import {
   CABLE_SIGNALS,
   SWATCH_COLORS,
   SWITCH_MODELS,
+  switchModelSupportsHttpPoll,
   switchModelSupportsSnmp,
   type MapCardModel,
 } from './signalMapHelpers';
@@ -57,20 +59,113 @@ interface UnitNetworkInputsProps {
   linkedIp: string;
   community: string;
   isSnmpSwitch: boolean;
+  isHttpSwitch: boolean;
+  httpUser: string;
+  httpPass: string;
   onCommitIp: (ip: string | undefined) => void;
   onCommitCommunity: (comm: string) => void;
+  onCommitHttpCreds: (creds: { httpUser?: string; httpPass?: string }) => void;
 }
 
 const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
   linkedIp,
   community,
   isSnmpSwitch,
+  isHttpSwitch,
+  httpUser,
+  httpPass,
   onCommitIp,
   onCommitCommunity,
+  onCommitHttpCreds,
 }) => {
   const [ipDraft, setIpDraft] = useState(linkedIp);
   const [commDraft, setCommDraft] = useState(community);
+  const [userDraft, setUserDraft] = useState(httpUser);
+  const [passDraft, setPassDraft] = useState(httpPass);
+  const [showPass, setShowPass] = useState(false);
   const [ipError, setIpError] = useState<string | null>(null);
+
+  const draftsRef = useRef({
+    ipDraft,
+    commDraft,
+    userDraft,
+    passDraft,
+    linkedIp,
+    community,
+    httpUser,
+    httpPass,
+    isSnmpSwitch,
+    isHttpSwitch,
+    onCommitIp,
+    onCommitCommunity,
+    onCommitHttpCreds,
+    skipFlushOnUnmount: false,
+  });
+
+  useEffect(() => {
+    setIpDraft(linkedIp);
+    setIpError(null);
+  }, [linkedIp]);
+
+  useEffect(() => {
+    setCommDraft(community);
+  }, [community]);
+
+  useEffect(() => {
+    setUserDraft(httpUser);
+  }, [httpUser]);
+
+  useEffect(() => {
+    setPassDraft(httpPass);
+  }, [httpPass]);
+
+  draftsRef.current = {
+    ipDraft,
+    commDraft,
+    userDraft,
+    passDraft,
+    linkedIp,
+    community,
+    httpUser,
+    httpPass,
+    isSnmpSwitch,
+    isHttpSwitch,
+    onCommitIp,
+    onCommitCommunity,
+    onCommitHttpCreds,
+    skipFlushOnUnmount: draftsRef.current.skipFlushOnUnmount,
+  };
+
+  useEffect(() => {
+    const ref = draftsRef;
+    return () => {
+      const d = ref.current;
+      if (d.skipFlushOnUnmount) return;
+      const trimmedIp = d.ipDraft.trim();
+      if (trimmedIp !== d.linkedIp) {
+        if (!trimmedIp && d.linkedIp) {
+          d.onCommitIp(undefined);
+        } else {
+          const parts = trimmedIp.split('.');
+          const valid =
+            parts.length === 4 &&
+            parts.every((p) => /^\d+$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
+          if (valid) {
+            d.onCommitIp(trimmedIp);
+          }
+        }
+      }
+      if (d.isSnmpSwitch && d.commDraft !== d.community) {
+        d.onCommitCommunity(d.commDraft);
+      }
+      if (d.isHttpSwitch && (d.userDraft !== d.httpUser || d.passDraft !== d.httpPass)) {
+        d.onCommitHttpCreds({
+          httpUser: d.userDraft.trim() || undefined,
+          httpPass: d.passDraft || undefined,
+        });
+      }
+    };
+  }, []);
 
   const commitIp = () => {
     const trimmed = ipDraft.trim();
@@ -100,6 +195,15 @@ const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
     }
   };
 
+  const commitHttp = (nextUser = userDraft, nextPass = passDraft) => {
+    if (nextUser !== httpUser || nextPass !== httpPass) {
+      onCommitHttpCreds({
+        httpUser: nextUser.trim() || undefined,
+        httpPass: nextPass || undefined,
+      });
+    }
+  };
+
   return (
     <>
       <label className="field" style={{ gap: 3 }}>
@@ -120,6 +224,7 @@ const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
               e.currentTarget.blur();
             } else if (e.key === 'Escape') {
               e.preventDefault();
+              draftsRef.current.skipFlushOnUnmount = true;
               setIpError(null);
               setIpDraft(linkedIp);
               e.currentTarget.blur();
@@ -150,6 +255,71 @@ const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
             }}
           />
         </label>
+      )}
+      {isHttpSwitch && (
+        <>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+            <label className="field" style={{ gap: 3 }}>
+              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Web UI User</span>
+              <input
+                type="text"
+                className="input mono"
+                placeholder="admin"
+                value={userDraft}
+                onChange={(e) => setUserDraft(e.target.value)}
+                onBlur={() => commitHttp()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    commitHttp();
+                    e.currentTarget.blur();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setUserDraft(httpUser);
+                    e.currentTarget.blur();
+                  }
+                }}
+              />
+            </label>
+            <label className="field" style={{ gap: 3 }}>
+              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Web UI Password</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <input
+                  type={showPass ? 'text' : 'password'}
+                  className="input mono"
+                  style={{ flex: 1, minWidth: 0 }}
+                  placeholder="Password"
+                  value={passDraft}
+                  onChange={(e) => setPassDraft(e.target.value)}
+                  onBlur={() => commitHttp()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      commitHttp();
+                      e.currentTarget.blur();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setPassDraft(httpPass);
+                      e.currentTarget.blur();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  style={{ padding: '4px 6px' }}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setShowPass((s) => !s)}
+                  aria-label={showPass ? 'Hide password' : 'Show password'}
+                  title={showPass ? 'Hide password' : 'Show password'}
+                >
+                  {showPass ? <EyeOff size={12} /> : <Eye size={12} />}
+                </button>
+              </div>
+            </label>
+          </div>
+          <p style={{ margin: 0, fontSize: 11, color: 'var(--text-dim)' }}>
+            Enter Web UI password and press Enter/tab out to poll 5-port link speed &amp; errors over HTTP.
+          </p>
+        </>
       )}
     </>
   );
@@ -553,18 +723,65 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               ))}
           </select>
           <UnitNetworkInputs
-            key={`${u.id}:${u.linkedIp || ''}:${u.community ?? ''}`}
+            key={u.id}
             linkedIp={u.linkedIp || ''}
             community={u.community ?? ''}
             isSnmpSwitch={u.type === 'switch' && switchModelSupportsSnmp(u.model)}
+            isHttpSwitch={u.type === 'switch' && switchModelSupportsHttpPoll(u.model)}
+            httpUser={u.httpUser ?? 'admin'}
+            httpPass={u.httpPass ?? ''}
             onCommitIp={(ip) => updateUnit({ linkedIp: ip })}
             onCommitCommunity={(comm) => updateUnit({ community: comm })}
+            onCommitHttpCreds={(creds) => updateUnit(creds)}
           />
-          {u.type === 'switch' && !switchModelSupportsSnmp(u.model) && (
-            <p style={{ margin: 0, fontSize: 11, color: 'var(--text-muted)' }}>
-              Ping-monitored switch (no SNMP). Managed via Web UI.
-            </p>
-          )}
+          {u.type === 'switch' &&
+            !switchModelSupportsSnmp(u.model) &&
+            !switchModelSupportsHttpPoll(u.model) && (
+              <p style={{ margin: 0, fontSize: 11, color: 'var(--text-muted)' }}>
+                Ping-monitored switch (no SNMP). Managed via Web UI.
+              </p>
+            )}
+          {u.type === 'switch' &&
+            u.linkedIp &&
+            (() => {
+              const sw = snapshot.switches.find((s) => s.ip === u.linkedIp);
+              const httpMode = switchModelSupportsHttpPoll(u.model);
+              const snmpMode = switchModelSupportsSnmp(u.model);
+              if (!httpMode && !snmpMode) return null;
+              return (
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    padding: '6px 8px',
+                    borderRadius: 7,
+                    border: '1px solid var(--border)',
+                    background: 'var(--bg-elevated)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                >
+                  {snapshot.adapterOffline ? (
+                    <span className="badge badge-problem" style={{ alignSelf: 'flex-start' }}>
+                      Adapter link lost
+                    </span>
+                  ) : sw?.ok ? (
+                    <span className="badge badge-ok" style={{ alignSelf: 'flex-start' }}>
+                      {sw.mode === 'tplink-http' ? 'TP-Link HTTP Connected' : 'SNMP Connected'} ·{' '}
+                      {sw.ports.length}p
+                    </span>
+                  ) : httpMode && !u.httpPass ? (
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      Password required to start HTTP port polling.
+                    </span>
+                  ) : (
+                    <span style={{ color: sw?.error ? 'var(--warn)' : 'var(--text-muted)' }}>
+                      {sw?.error || `Connecting to ${u.linkedIp}...`}
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
           {u.linkedIp && onOpenWebUi && (
             <button
               type="button"
@@ -574,6 +791,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <ExternalLink size={12} /> Open Web UI ({u.linkedIp})
             </button>
           )}
+          {u.type === 'switch' &&
+            u.linkedIp &&
+            (() => {
+              const sw = snapshot.switches.find((s) => s.ip === u.linkedIp);
+              const downCount = sw?.ports.filter((p) => !p.up && p.downSince).length || 0;
+              if (!downCount) return null;
+              return (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void window.stageMonitor?.acknowledgeSwitchPort?.(u.linkedIp!)}
+                  title="Clear latched red state on intentionally unplugged port(s)"
+                >
+                  Clear {downCount} Down Port{downCount === 1 ? '' : 's'}
+                </button>
+              );
+            })()}
         </div>
       </div>
     );
@@ -584,6 +818,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     const u = r?.units.find((x) => x.id === selection.unitId);
     if (!r || !u) return null;
     const snmpSupported = u.type === 'switch' && switchModelSupportsSnmp(u.model);
+    const httpSupported = u.type === 'switch' && switchModelSupportsHttpPoll(u.model);
+    const hasPortTelemetry = snmpSupported || httpSupported;
     const linkedDev = u.linkedIp
       ? snapshot.devices.find((d) => d.ip === u.linkedIp)
       : undefined;
@@ -605,7 +841,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
             Link this switch to an IP in Edit Mode to monitor switch status and port wiring.
           </p>
-        ) : !snmpSupported ? (
+        ) : !hasPortTelemetry ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
             <div>
               <strong>Switch ({u.linkedIp}):</strong>{' '}
@@ -647,12 +883,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             )}
           </div>
         ) : !sw || !sw.ok ? (
-          <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
-            {sw?.error || `Waiting for SNMP response from ${u.linkedIp}...`}
-          </p>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
+            <p style={{ margin: 0, color: 'var(--text-muted)' }}>
+              {sw?.error ||
+                (httpSupported && !u.httpPass
+                  ? `Enter TP-Link Web UI password in unit settings to enable live HTTP port polling on ${u.linkedIp}.`
+                  : `Waiting for ${httpSupported ? 'TP-Link HTTP' : 'SNMP'} response from ${u.linkedIp}...`)}
+            </p>
+            {onOpenWebUi && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onOpenWebUi(u.linkedIp!)}
+              >
+                <ExternalLink size={12} /> Open Switch Web UI ({u.linkedIp})
+              </button>
+            )}
+          </div>
         ) : !port ? (
           <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
-            Port {selection.portNum} not present in SNMP table.
+            Port {selection.portNum} not present in switch port table.
           </p>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
@@ -661,17 +911,39 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </div>
             <div>
               <strong>Status:</strong>{' '}
-              <span className={`badge ${port.up ? 'badge-ok' : 'badge-problem'}`}>
-                {port.up ? `UP ${port.speed ? `· ${port.speed} Mb` : ''}` : 'DOWN'}
+              <span
+                className={`badge ${
+                  port.up ? 'badge-ok' : port.downSince ? 'badge-problem' : 'badge-neutral'
+                }`}
+              >
+                {port.up
+                  ? `UP ${port.speed ? `· ${port.speed} Mb` : ''}`
+                  : port.downSince
+                    ? 'DROPPED'
+                    : 'DOWN (Idle)'}
               </span>
               {port.poe && (
                 <span className="badge badge-info" style={{ marginLeft: 6 }}>
                   PoE ⚡
                 </span>
               )}
+              {!port.up && port.downSince && u.linkedIp && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  style={{ marginLeft: 8, padding: '2px 7px', fontSize: 11 }}
+                  onClick={() =>
+                    void window.stageMonitor?.acknowledgeSwitchPort?.(u.linkedIp!, port.n)
+                  }
+                  title="Acknowledge intentional unplug (clears red LED unless link returns and drops again)"
+                >
+                  Mark Unplugged
+                </button>
+              )}
             </div>
             <div>
-              <strong>RX Errors:</strong> {port.inErrors}{' '}
+              <strong>{sw.mode === 'tplink-http' ? 'Bad Packets (Tx/Rx):' : 'RX Errors:'}</strong>{' '}
+              {port.inErrors}{' '}
               {port.errorsRising && <span style={{ color: 'var(--problem)' }}>(Rising!)</span>}
             </div>
             {connectedDevs.length > 0 && (

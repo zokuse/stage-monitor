@@ -5,14 +5,12 @@ import {
   Map as MapIcon,
   Maximize2,
   Minimize2,
-  Moon,
   Radio,
   RefreshCw,
   RotateCcw,
   Server,
   Settings2,
   ShieldCheck,
-  Sun,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -31,8 +29,6 @@ interface TopBarProps {
   isScanning: boolean;
   alertMuted: boolean;
   onToggleAlertMuted: () => void;
-  theme?: 'dark' | 'daylight';
-  onToggleTheme?: () => void;
   onToggleShowMode: () => void;
   updateState: UpdateState | null;
   onCheckUpdates: () => void;
@@ -67,8 +63,6 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
   isScanning,
   alertMuted,
   onToggleAlertMuted,
-  theme = 'dark',
-  onToggleTheme,
   onToggleShowMode,
   updateState,
   onCheckUpdates,
@@ -356,24 +350,6 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
             </>
           )}
         </button>
-
-        {onToggleTheme && (
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost"
-            onClick={onToggleTheme}
-            title={
-              theme === 'daylight'
-                ? 'Switch to Dark FOH Mode'
-                : 'Switch to Daylight High-Contrast Mode (outdoor load-in)'
-            }
-            aria-label={
-              theme === 'daylight' ? 'Switch to Dark FOH Mode' : 'Switch to Daylight High-Contrast Mode'
-            }
-          >
-            {theme === 'daylight' ? <Moon size={14} /> : <Sun size={14} />}
-          </button>
-        )}
 
         <button
           type="button"

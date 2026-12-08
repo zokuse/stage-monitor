@@ -13,6 +13,7 @@ import {
   evaluateRackIssues,
   formatCableLabel,
   getBuiltinTemplates,
+  getEndpointBounds,
   getVisibleMapCards,
   guessSwitchModel,
   rackRect,
@@ -919,5 +920,225 @@ describe('signalMapHelpers', () => {
     expect(vPath?.bulge).toBe(false);
     expect(vPath?.start.y).toBe(40 + 104 + 22);
     expect(vPath?.end.y).toBe(260);
+  });
+
+  it('hides stale wires to absent session cards and marks self LAN unplug cables bad', () => {
+    const snap = baseSnapshot({
+      adapterOffline: true,
+      devices: [
+        {
+          ip: '2.0.0.3',
+          mac: 'aa:bb:cc:dd:ee:03',
+          macHistory: ['aa:bb:cc:dd:ee:03'],
+          vendor: 'Realtek',
+          isRandomMac: false,
+          isSelf: true,
+          onPrimarySubnet: true,
+          onAnyAdapterSubnet: true,
+          latencyMs: null,
+          firstSeen: 1000,
+          lastSeen: 2000,
+          online: false,
+          watched: false,
+          missedProbes: 0,
+          label: 'StageMonitor PC',
+          seenBy: { self: true },
+          department: 'network',
+          kind: 'laptop',
+          displayName: 'StageMonitor PC',
+        },
+        {
+          ip: '2.0.0.1',
+          mac: 'aa:bb:cc:dd:ee:01',
+          macHistory: ['aa:bb:cc:dd:ee:01'],
+          vendor: 'TP-Link',
+          isRandomMac: false,
+          isSelf: false,
+          onPrimarySubnet: true,
+          onAnyAdapterSubnet: true,
+          latencyMs: 1,
+          firstSeen: 1000,
+          lastSeen: 2000,
+          online: true,
+          watched: false,
+          missedProbes: 0,
+          label: 'SG105E',
+          seenBy: { ping: true },
+          department: 'network',
+          kind: 'switch',
+          displayName: 'SG105E',
+        },
+        {
+          ip: '2.0.0.4',
+          mac: 'aa:bb:cc:dd:ee:04',
+          macHistory: ['aa:bb:cc:dd:ee:04'],
+          vendor: 'Node',
+          isRandomMac: false,
+          isSelf: false,
+          onPrimarySubnet: true,
+          onAnyAdapterSubnet: true,
+          latencyMs: 2,
+          firstSeen: 1000,
+          lastSeen: 2000,
+          online: true,
+          watched: false,
+          missedProbes: 0,
+          label: 'Node 8',
+          seenBy: { ping: true },
+          department: 'lighting',
+          kind: 'node',
+          displayName: 'Node 8',
+        },
+      ],
+    });
+
+    const layout: ShowLayout = {
+      version: 1,
+      cards: {
+        '2.0.0.3': { x: 40, y: 40 },
+        '2.0.0.4': { x: 420, y: 40 },
+        '192.168.1.99': { x: 800, y: 40 }, // Old session device absent from current snap
+      },
+      zones: [],
+      racks: [
+        {
+          id: 'rk1',
+          name: 'Switch Rack',
+          x: 220,
+          y: 220,
+          size: 1,
+          units: [{ id: 'sw1', type: 'switch', name: 'TL-SG105E', model: 'tl-sg105e', ports: 5, linkedIp: '2.0.0.1' }],
+        },
+      ],
+      cables: [
+        { id: 'c-self', fromId: 'sw1', fromPort: 2, toId: '2.0.0.3', signal: 'network', color: '#38BDF8' },
+        { id: 'c-peer', fromId: 'sw1', fromPort: 3, toId: '2.0.0.4', signal: 'network', color: '#38BDF8' },
+      ],
+      labels: [],
+    };
+
+    const cards = getVisibleMapCards(buildMapCards(snap, layout), layout);
+    // Ghost coordinate from old session must return null so wire isn't drawn
+    expect(getEndpointBounds('192.168.1.99', layout, cards)).toBeNull();
+    // Present card resolves normally
+    expect(getEndpointBounds('2.0.0.3', layout, cards)).not.toBeNull();
+    // Unplugged self LAN turns red ('bad'), while peer link avoids false 'ok' ('idle')
+    expect(evaluateCableStatus(layout.cables[0], snap, layout)).toBe('bad');
+    expect(evaluateCableStatus(layout.cables[1], snap, layout)).toBe('idle');
+  });
+
+  it('auto-routes Monitor Laptop <-> TL-SG105E wire without port mirroring and drops red on LAN unplug', () => {
+    const baseSelf = {
+      ip: '2.0.0.3',
+      mac: 'aa:bb:cc:dd:ee:03',
+      macHistory: ['aa:bb:cc:dd:ee:03'],
+      vendor: 'Realtek',
+      isRandomMac: false,
+      isSelf: true,
+      onPrimarySubnet: true,
+      onAnyAdapterSubnet: true,
+      latencyMs: null,
+      firstSeen: 1000,
+      lastSeen: 2000,
+      online: true,
+      watched: false,
+      missedProbes: 0,
+      label: 'StageMonitor PC',
+      seenBy: { self: true },
+      department: 'network' as const,
+      kind: 'laptop' as const,
+      displayName: 'StageMonitor PC',
+    };
+    const sgSwitch = {
+      ip: '2.0.0.1',
+      mac: 'aa:bb:cc:dd:ee:01',
+      macHistory: ['aa:bb:cc:dd:ee:01'],
+      vendor: 'TP-Link',
+      isRandomMac: false,
+      isSelf: false,
+      onPrimarySubnet: true,
+      onAnyAdapterSubnet: true,
+      latencyMs: 1,
+      firstSeen: 1000,
+      lastSeen: 2000,
+      online: true,
+      watched: false,
+      missedProbes: 0,
+      label: 'SG105E',
+      seenBy: { ping: true },
+      department: 'network' as const,
+      kind: 'switch' as const,
+      displayName: 'SG105E',
+    };
+    const layout: ShowLayout = {
+      version: 1,
+      cards: { '2.0.0.3': { x: 40, y: 40 } },
+      zones: [],
+      racks: [
+        {
+          id: 'rk1',
+          name: 'Switch Rack',
+          x: 220,
+          y: 220,
+          size: 1,
+          units: [{ id: 'sw1', type: 'switch', name: 'TL-SG105E', model: 'tl-sg105e', ports: 5, linkedIp: '2.0.0.1' }],
+        },
+      ],
+      cables: [],
+      labels: [],
+    };
+
+    const snapOnline = baseSnapshot({
+      adapterOffline: false,
+      devices: [baseSelf, sgSwitch],
+      switches: [
+        {
+          ip: '2.0.0.1',
+          ok: true,
+          mode: 'tplink-http',
+          ports: [
+            { n: 1, name: 'Port 1', up: true, speed: 1000, prevSpeed: null, inErrors: 0, errorsRising: false, poe: false, macs: [], downSince: null },
+            { n: 2, name: 'Port 2', up: true, speed: 1000, prevSpeed: null, inErrors: 0, errorsRising: false, poe: false, macs: [], downSince: null },
+          ],
+        },
+      ],
+    });
+    const cardsOnline = getVisibleMapCards(buildMapCards(snapOnline, layout), layout);
+    const edgesOnline = deriveSnmpMacEdges(snapOnline, layout, cardsOnline);
+    expect(edgesOnline).toHaveLength(1);
+    expect(edgesOnline[0]).toMatchObject({
+      id: 'monitor-sw1-2.0.0.3',
+      fromId: 'sw1',
+      toId: '2.0.0.3',
+      active: true,
+      label: 'Monitor Link',
+    });
+
+    const snapUnplugged = baseSnapshot({
+      adapterOffline: true,
+      devices: [{ ...baseSelf, online: false }, sgSwitch],
+      switches: snapOnline.switches,
+    });
+    const cardsOffline = getVisibleMapCards(buildMapCards(snapUnplugged, layout), layout);
+    expect(cardsOffline.find((c) => c.isSelf)?.statusText).toBe('Link Lost');
+    const edgesOffline = deriveSnmpMacEdges(snapUnplugged, layout, cardsOffline);
+    expect(edgesOffline[0]?.active).toBe(false);
+    expect(edgesOffline[0]?.color).toBe('#FF5C7A');
+
+    // Manual cable touching isSelf must not duplicate adapter-disconnected in evaluateRackIssues
+    const withSelfCable: ShowLayout = {
+      ...layout,
+      cables: [{ id: 'c-self', fromId: 'sw1', toId: '2.0.0.3', signal: 'network', color: '#38BDF8' }],
+    };
+    expect(evaluateRackIssues(snapUnplugged, withSelfCable).some((i) => i.id === 'rack-link-c-self')).toBe(false);
+
+    // Newly linked switch before ping or HTTP probe returns must not prematurely draw a broken red wire
+    const snapPendingProbe = baseSnapshot({
+      adapterOffline: false,
+      devices: [baseSelf],
+      switches: [],
+    });
+    const cardsPending = getVisibleMapCards(buildMapCards(snapPendingProbe, layout), layout);
+    expect(deriveSnmpMacEdges(snapPendingProbe, layout, cardsPending)).toHaveLength(0);
   });
 });

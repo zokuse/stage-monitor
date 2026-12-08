@@ -1,7 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Clock, Copy, Pin, RefreshCw, RotateCcw, X } from 'lucide-react';
 import type { MonitorSnapshot, TimecodeSnapshot } from '../../shared/types';
-import { timecodeManager, type AudioInputOption, type LiveTcSource } from '../timecode/timecodeManager';
+import {
+  formatDbfs,
+  ltcMeterClipPath,
+  timecodeManager,
+  type AudioInputOption,
+  type LiveTcSource,
+} from '../timecode/timecodeManager';
 import { LiveTimecodeText } from './LiveTimecodeText';
 
 interface TimecodeModalProps {
@@ -16,22 +22,6 @@ interface TimecodeModalProps {
   onRefreshMidi?: () => void;
   onResetJumps?: () => void;
   onClose: () => void;
-}
-
-function rmsToDbfs(rms: number): number {
-  if (rms <= 0.0001) return -Infinity;
-  return 20 * Math.log10(rms);
-}
-
-function dbfsToPct(dbfs: number): number {
-  if (!Number.isFinite(dbfs) || dbfs <= -60) return 0;
-  return Math.max(0, Math.min(100, ((Math.min(0, dbfs) + 60) / 60) * 100));
-}
-
-function formatDbfs(rms: number): string {
-  const db = rmsToDbfs(rms);
-  if (!Number.isFinite(db)) return '-inf dBFS';
-  return `${db.toFixed(1)} dBFS`;
 }
 
 function formatNormalizedRate(fps: number | null, df: boolean): string {
@@ -78,13 +68,30 @@ export const TimecodeModal: React.FC<TimecodeModalProps> = ({
 
   const ltcEnabled = Boolean(timecode.ltc);
 
+  const pinnedMtc = pinnedKey?.startsWith('mtc:')
+    ? timecode.mtc.find((m) => `mtc:${m.name}` === pinnedKey)
+    : undefined;
+  const pinnedArt = pinnedKey?.startsWith('arttc:')
+    ? snapshot.artTimecode.find((a) => `arttc:${a.src}` === pinnedKey)
+    : undefined;
+
+  useEffect(() => {
+    if (!pinnedKey) return;
+    const stillPresent =
+      (pinnedKey === 'ltc' && Boolean(timecode.ltc)) ||
+      (pinnedKey.startsWith('mtc:') && Boolean(pinnedMtc)) ||
+      (pinnedKey.startsWith('arttc:') && Boolean(pinnedArt));
+    if (!stillPresent) {
+      setPinnedKey(null);
+    }
+  }, [pinnedArt, pinnedKey, pinnedMtc, timecode.ltc]);
+
   useEffect(() => {
     if (!open || !ltcEnabled) return undefined;
     const syncMeter = () => {
       const rms = timecodeManager.getLtcLevel();
-      const pct = dbfsToPct(rmsToDbfs(rms));
       if (meterFillRef.current) {
-        meterFillRef.current.style.clipPath = `inset(0 ${Math.max(0, 100 - pct).toFixed(1)}% 0 0 round 999px)`;
+        meterFillRef.current.style.clipPath = ltcMeterClipPath(rms);
       }
       if (meterDbRef.current) {
         meterDbRef.current.textContent = formatDbfs(rms);
@@ -107,13 +114,6 @@ export const TimecodeModal: React.FC<TimecodeModalProps> = ({
   let heroLive = false;
   let heroLiveSource: LiveTcSource = { kind: 'primary' };
   let isPinned = false;
-
-  const pinnedMtc = pinnedKey?.startsWith('mtc:')
-    ? timecode.mtc.find((m) => `mtc:${m.name}` === pinnedKey)
-    : undefined;
-  const pinnedArt = pinnedKey?.startsWith('arttc:')
-    ? snapshot.artTimecode.find((a) => `arttc:${a.src}` === pinnedKey)
-    : undefined;
 
   if (pinnedKey === 'ltc' && timecode.ltc) {
     isPinned = true;
@@ -201,7 +201,6 @@ export const TimecodeModal: React.FC<TimecodeModalProps> = ({
     : '';
 
   const ltc = timecode.ltc;
-  const ltcPct = ltc ? dbfsToPct(rmsToDbfs(ltc.level)) : 0;
   const totalJumps =
     (ltc?.jumpsRecent ?? 0) + timecode.mtc.reduce((sum, m) => sum + m.jumpsRecent, 0);
 
@@ -213,7 +212,7 @@ export const TimecodeModal: React.FC<TimecodeModalProps> = ({
 
   return (
     <div
-      className="tc-backdrop"
+      className={`tc-backdrop ${snapshot.showMode ? 'is-fullscreen' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-label="Timecode Monitor and Inputs"
@@ -303,7 +302,7 @@ export const TimecodeModal: React.FC<TimecodeModalProps> = ({
 
         <div className="tc-grid">
           {/* LTC Audio Input */}
-          <div className={`tc-card ${pinnedKey === 'ltc' ? 'is-pinned' : ''}`}>
+          <div className={`tc-card ${pinnedKey === 'ltc' && ltc ? 'is-pinned' : ''}`}>
             <div className="tc-card-head">
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <strong>LTC Audio Input</strong>
@@ -402,7 +401,7 @@ export const TimecodeModal: React.FC<TimecodeModalProps> = ({
                     <div
                       ref={meterFillRef}
                       className="tc-meter-fill"
-                      style={{ clipPath: `inset(0 ${Math.max(0, 100 - ltcPct).toFixed(1)}% 0 0 round 999px)` }}
+                      style={{ clipPath: ltcMeterClipPath(ltc.level) }}
                     />
                   </div>
                   <div className="tc-meter-scale mono" aria-hidden="true">

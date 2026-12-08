@@ -42,6 +42,8 @@ const api: StageMonitorApi = {
   },
   setSwitches: (list: SwitchTarget[]) => ipcRenderer.invoke('snmp:set', list),
   sweepSnmp: (community?: string) => ipcRenderer.invoke('snmp:sweep', community),
+  acknowledgeSwitchPort: (ip: string, portNum?: number) =>
+    ipcRenderer.invoke('snmp:ackPort', ip, portNum),
   openDeviceWebUi: (ip: string) => ipcRenderer.invoke('device:openWebUi', ip),
   requestMicAccess: () => ipcRenderer.invoke('mic:access'),
   pickImage: () => ipcRenderer.invoke('image:pick'),

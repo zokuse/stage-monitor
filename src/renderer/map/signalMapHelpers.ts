@@ -76,6 +76,10 @@ export function switchModelSupportsSnmp(modelId?: string): boolean {
   return SWITCH_MODELS.find((m) => m.id === modelId)?.supportsSnmp !== false;
 }
 
+export function switchModelSupportsHttpPoll(modelId?: string): boolean {
+  return modelId === 'tl-sg105e';
+}
+
 export const RACK_UNIT_CATALOG: Array<{ type: RackUnitType; label: string; defaultPorts?: number }> = [
   { type: 'switch', label: 'Network Switch', defaultPorts: 10 },
   { type: 'node', label: 'DMX Node', defaultPorts: 4 },
@@ -108,6 +112,7 @@ export interface DmxPortBadge {
   port: number;
   universe: number;
   active: boolean;
+  dropped?: boolean;
   merging: boolean;
 }
 
@@ -163,6 +168,7 @@ export function buildMapCards(snap: MonitorSnapshot, layout?: ShowLayout): MapCa
             port: idx + 1,
             universe: p.outUniverse,
             active: p.outputActive,
+            ...(p.outputDropped ? { dropped: true } : {}),
             merging: p.merging,
           }))
       : undefined;
@@ -180,7 +186,7 @@ export function buildMapCards(snap: MonitorSnapshot, layout?: ShowLayout): MapCa
       statusText = 'IP Conflict!';
     } else if (!d.online || d.danteOffline) {
       statusSeverity = 'problem';
-      statusText = 'Offline';
+      statusText = d.isSelf ? 'Link Lost' : 'Offline';
     } else if (!d.onAnyAdapterSubnet && !d.isSelf) {
       statusSeverity = 'warn';
       statusText = 'Wrong subnet';
@@ -215,8 +221,14 @@ export function buildMapCards(snap: MonitorSnapshot, layout?: ShowLayout): MapCa
         : 'Art-Net TC stopped';
     } else if (d.artnet) {
       const merging = d.artnet.ports.some((p) => p.merging);
-      statusSeverity = merging ? 'warn' : 'ok';
-      statusText = merging ? 'Merging DMX' : `Art-Net ${d.artnet.style}`;
+      const droppedCount = d.artnet.ports.filter((p) => p.outputDropped).length;
+      if (droppedCount > 0) {
+        statusSeverity = 'warn';
+        statusText = `${droppedCount} port DMX drop`;
+      } else {
+        statusSeverity = merging ? 'warn' : 'ok';
+        statusText = merging ? 'Merging DMX' : `Art-Net ${d.artnet.style}`;
+      }
     } else if (d.isSelf) {
       statusSeverity = snap.adapterOffline ? 'problem' : 'ok';
       statusText = snap.adapterOffline
@@ -518,6 +530,52 @@ export function deriveSnmpMacEdges(
     for (const unit of rack.units) {
       if (unit.type !== 'switch' || !unit.linkedIp) continue;
       const sw = snap.switches.find((s) => s.ip === unit.linkedIp);
+      const isTpLinkMonitor = switchModelSupportsHttpPoll(unit.model) || sw?.mode === 'tplink-http';
+      const selfCard = cards.find((c) => c.isSelf);
+
+      if (isTpLinkMonitor && selfCard) {
+        const hasManualSelfLink = layout.cables.some(
+          (c) =>
+            (c.fromId === unit.id && c.toId === selfCard.id) ||
+            (c.toId === unit.id && c.fromId === selfCard.id),
+        );
+        if (!hasManualSelfLink) {
+          const linkedDev = snap.devices.find((d) => d.ip === unit.linkedIp);
+          const pendingProbe = !snap.adapterOffline && !linkedDev && !sw;
+          if (!pendingProbe) {
+            const linkAlive =
+              !snap.adapterOffline &&
+              (Boolean(linkedDev?.online) || Boolean(sw?.ok));
+            const upPorts = sw?.ok ? sw.ports.filter((p) => p.up) : [];
+            const singleUpPort = upPorts.length === 1 ? upPorts[0] : undefined;
+            const speedLabel = singleUpPort?.speed
+              ? singleUpPort.speed >= 1000
+                ? `${singleUpPort.speed / 1000}G`
+                : `${singleUpPort.speed}M`
+              : '';
+
+            edges.push({
+              id: `monitor-${unit.id}-${selfCard.id}`,
+              fromId: unit.id,
+              ...(singleUpPort ? { fromPort: singleUpPort.n } : {}),
+              toId: selfCard.id,
+              color: !linkAlive
+                ? '#FF5C7A'
+                : singleUpPort?.speed && singleUpPort.speed < 1000
+                  ? '#F59E0B'
+                  : '#38BDF8',
+              label: linkAlive
+                ? singleUpPort
+                  ? `Monitor · P${singleUpPort.n}${speedLabel ? ` · ${speedLabel}` : ''}`
+                  : 'Monitor Link'
+                : 'Monitor Link',
+              active: linkAlive,
+              kind: 'snmp',
+            });
+          }
+        }
+      }
+
       if (!sw || !sw.ok) continue;
 
       for (const port of sw.ports) {
@@ -554,10 +612,11 @@ export function getEndpointBounds(
   layout: ShowLayout,
   cards: MapCardModel[],
 ): { x: number; y: number; w: number; h: number } | null {
-  const cardPos = layout.cards[id];
-  if (cardPos) {
-    const model = cards.find((c) => c.id === id);
-    const dim = cardDimensions(id, layout, model?.dmxPorts?.length || 0);
+  const model = cards.find((c) => c.id === id);
+  if (model) {
+    const cardPos = layout.cards[id];
+    if (!cardPos) return null;
+    const dim = cardDimensions(id, layout, model.dmxPorts?.length || 0);
     return { x: cardPos.x, y: cardPos.y, w: dim.w, h: dim.h };
   }
   for (const r of layout.racks) {
@@ -1078,6 +1137,7 @@ function evaluateDmxOutput(
       if (ports.length > 0) {
         const pick = portNum ? [ports[portNum - 1]].filter(Boolean) : ports;
         if (pick.length === 0) return 'idle';
+        if (pick.some((p) => p.outputDropped)) return 'bad';
         if (pick.some((p) => p.merging)) return 'warn';
         const anyActive = pick.some((p) => p.outputActive);
         if (
@@ -1113,6 +1173,11 @@ export function evaluateCableStatus(
   const a = resolveEndpointTarget(cable.fromId, snap, layout);
   const b = resolveEndpointTarget(cable.toId, snap, layout);
   if (!a || !b) return 'idle';
+
+  if (snap.adapterOffline) {
+    if (a.device?.isSelf || b.device?.isSelf) return 'bad';
+    return 'idle';
+  }
 
   const checkSwitchPort = (
     info: EndpointTargetInfo,
@@ -1201,6 +1266,8 @@ export function evaluateRackIssues(
     const a = resolveEndpointTarget(cable.fromId, snap, layout);
     const b = resolveEndpointTarget(cable.toId, snap, layout);
     if (!a || !b) continue;
+    // Avoid emitting duplicate rack-link / rack-dmx alerts alongside the primary adapter-disconnected finding
+    if (snap.adapterOffline && (a.device?.isSelf || b.device?.isSelf)) continue;
 
     if (cable.signal === 'dmx') {
       const passiveTypes = new Set(['splitter', 'merger', 'booster', 'wireless', 'patch']);

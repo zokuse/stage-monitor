@@ -3,6 +3,27 @@ import { LtcDecoder, type LtcFrame } from './ltcDecoder';
 
 const MTC_RATES = [24, 25, 29.97, 30] as const;
 
+export function rmsToDbfs(rms: number): number {
+  if (rms <= 0.0001) return -Infinity;
+  return 20 * Math.log10(rms);
+}
+
+export function dbfsToPct(dbfs: number): number {
+  if (!Number.isFinite(dbfs) || dbfs <= -60) return 0;
+  return Math.max(0, Math.min(100, ((Math.min(0, dbfs) + 60) / 60) * 100));
+}
+
+export function formatDbfs(rms: number): string {
+  const db = rmsToDbfs(rms);
+  if (!Number.isFinite(db)) return '-inf dBFS';
+  return `${db.toFixed(1)} dBFS`;
+}
+
+export function ltcMeterClipPath(rms: number): string {
+  const pct = dbfsToPct(rmsToDbfs(rms));
+  return `inset(0 ${Math.max(0, 100 - pct).toFixed(1)}% 0 0 round 999px)`;
+}
+
 function formatRateLabel(fps: number | null): string | null {
   if (!fps) return null;
   return fps === 29.97 ? '29.97 fps drop-frame' : `${fps} fps`;

@@ -28,6 +28,20 @@ export function createEmptyLayout(): ShowLayout {
   };
 }
 
+export function stripLayoutSecrets(layout: ShowLayout): ShowLayout {
+  return {
+    ...layout,
+    racks: layout.racks.map((r) => ({
+      ...r,
+      units: r.units.map((u) => {
+        if (!u || typeof u !== 'object' || !('httpPass' in u) || u.httpPass === undefined) return u;
+        const { httpPass: _omitted, ...rest } = u;
+        return rest;
+      }),
+    })),
+  };
+}
+
 export function normalizeLayout(raw: unknown): ShowLayout {
   const base = createEmptyLayout();
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -42,7 +56,9 @@ export function normalizeLayout(raw: unknown): ShowLayout {
         .filter((r) => Boolean(r && typeof r === 'object'))
         .map((r) => ({
           ...r,
-          units: Array.isArray(r.units) ? r.units : [],
+          units: Array.isArray(r.units)
+            ? r.units.filter((u) => Boolean(u && typeof u === 'object'))
+            : [],
         }))
     : [];
   const cables = Array.isArray(obj.cables) ? obj.cables : [];
@@ -342,7 +358,7 @@ export class ShowStore {
 
   public saveTemplate(name: string, layout: ShowLayout): string {
     const id = this.newId();
-    const cleanLayout = normalizeLayout(layout);
+    const cleanLayout = stripLayoutSecrets(normalizeLayout(layout));
     delete cleanLayout.dismissedWarnings;
     cleanLayout.baseline = null;
     const tpl: StoredTemplate = {
@@ -388,9 +404,13 @@ export class ShowStore {
     if (res.canceled || !res.filePath) return { saved: false };
 
     try {
+      const safeRec: ShowRecord = {
+        ...rec,
+        layout: stripLayoutSecrets(normalizeLayout(rec.layout)),
+      };
       fs.writeFileSync(
         res.filePath,
-        JSON.stringify({ format: 'stagemonitor', version: 1, show: rec }, null, 2),
+        JSON.stringify({ format: 'stagemonitor', version: 1, show: safeRec }, null, 2),
         'utf8',
       );
       shell.showItemInFolder(res.filePath);

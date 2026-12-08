@@ -735,7 +735,6 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
     if (seqSpanRef.current) seqSpanRef.current.textContent = '';
     scheduleDraw();
 
-    void window.stageMonitor?.subscribeDmx(subTarget).catch(() => {});
     const unsub = window.stageMonitor?.onDmxFrame((incoming) => {
       if (optsRef.current.paused) return;
       if (incoming.protocol !== subTarget.protocol || incoming.universe !== subTarget.universe) return;
@@ -790,6 +789,7 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
 
       scheduleDraw();
     });
+    void window.stageMonitor?.subscribeDmx(subTarget).catch(() => {});
 
     const staleTimer = window.setInterval(() => {
       if (optsRef.current.paused || !lastFrameAtRef.current) return;
@@ -1032,7 +1032,10 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
       : snapshot.sacnFlows.filter((f) => f.universe === target.universe).length;
 
   return (
-    <div className="dmx-backdrop" onClick={onClose}>
+    <div
+      className={`dmx-backdrop ${snapshot.showMode ? 'is-fullscreen' : ''}`}
+      onClick={onClose}
+    >
       <div
         className="dmx-modal-box"
         role="dialog"
@@ -1202,9 +1205,16 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
             />
             {!hasFrame && (
               <div className="dmx-waiting">
-                Listening for {target.protocol === 'artnet' ? 'Art-Net ArtDMX' : 'sACN E1.31'} packets on Universe{' '}
-                <strong className="mono">{target.universe}</strong>
-                {target.src ? ` from ${target.src}` : ''}...
+                <div>
+                  Listening for {target.protocol === 'artnet' ? 'Art-Net ArtDMX' : 'sACN E1.31'} packets on Universe{' '}
+                  <strong className="mono">{target.universe}</strong>
+                  {target.src ? ` from ${target.src}` : ''}...
+                </div>
+                {target.protocol === 'artnet' && (
+                  <div style={{ fontSize: 12, color: 'var(--text-dim)', maxWidth: 460 }}>
+                    No ArtDMX packets received on this PC yet. If transmitting via Unicast, enable Art-Net Broadcast or switch Port Mirroring toward this PC.
+                  </div>
+                )}
               </div>
             )}
           </div>

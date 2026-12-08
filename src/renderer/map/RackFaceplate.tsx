@@ -5,6 +5,7 @@ import {
   RACK_UNIT_H,
   RACK_W,
   SWITCH_MODELS,
+  switchModelSupportsHttpPoll,
   switchModelSupportsSnmp,
 } from './signalMapHelpers';
 
@@ -17,6 +18,7 @@ interface RackFaceplateProps {
   selectedPort: { unitId: string; portNum: number } | null;
   switchStateByIp: Map<string, SwitchState>;
   deviceByIp: Map<string, DiscoveredDevice>;
+  adapterOffline?: boolean;
   isRenaming: boolean;
   renameDraft: string;
   onChangeRenameDraft: (val: string) => void;
@@ -40,6 +42,7 @@ export const RackFaceplate: React.FC<RackFaceplateProps> = React.memo(({
   selectedPort,
   switchStateByIp,
   deviceByIp,
+  adapterOffline = false,
   isRenaming,
   renameDraft,
   onChangeRenameDraft,
@@ -117,44 +120,58 @@ export const RackFaceplate: React.FC<RackFaceplateProps> = React.memo(({
             const swState = unit.linkedIp ? switchStateByIp.get(unit.linkedIp) : undefined;
             const linkedDev = unit.linkedIp ? deviceByIp.get(unit.linkedIp) : undefined;
             const snmpSupported = unit.type === 'switch' && switchModelSupportsSnmp(unit.model);
-            const isOffline = Boolean(linkedDev && (!linkedDev.online || linkedDev.danteOffline));
-            const tagStatus: 'ok' | 'err' | '' = swState?.ok
+            const httpSupported = unit.type === 'switch' && switchModelSupportsHttpPoll(unit.model);
+            const hasPortTelemetry = snmpSupported || httpSupported;
+            const isOffline = Boolean(
+              (unit.linkedIp && adapterOffline) ||
+                (linkedDev && (!linkedDev.online || linkedDev.danteOffline)),
+            );
+            const telemetryLive = Boolean(swState?.ok && !swState.stale && !isOffline);
+            const tagStatus: 'ok' | 'err' | '' = telemetryLive
               ? 'ok'
-              : linkedDev
-                ? isOffline
-                  ? 'err'
-                  : 'ok'
-                : swState && snmpSupported
-                  ? 'err'
-                  : '';
-            const tagTitle = swState?.ok
-              ? 'SNMP connected'
-              : linkedDev
-                ? isOffline
-                  ? 'Offline (Ping unreachable)'
-                  : `Online via Ping${linkedDev.latencyMs !== null ? ` · ${linkedDev.latencyMs} ms` : ''}`
-                : snmpSupported && swState
-                  ? swState.error || 'SNMP unreachable'
-                  : 'Waiting for device...';
+              : isOffline
+                ? 'err'
+                : linkedDev
+                  ? 'ok'
+                  : swState && hasPortTelemetry
+                    ? 'err'
+                    : '';
+            const tagTitle =
+              unit.linkedIp && adapterOffline
+                ? 'Monitor adapter link lost'
+                : telemetryLive
+                  ? swState?.mode === 'tplink-http'
+                    ? 'TP-Link HTTP Live Port Monitor connected'
+                    : 'SNMP connected'
+                  : linkedDev
+                    ? isOffline
+                      ? 'Offline (Ping unreachable)'
+                      : `Online via Ping${linkedDev.latencyMs !== null ? ` · ${linkedDev.latencyMs} ms` : ''}`
+                    : hasPortTelemetry && swState
+                      ? swState.error || `${httpSupported ? 'HTTP' : 'SNMP'} unreachable`
+                      : 'Waiting for device...';
             const modelDef = unit.model
               ? SWITCH_MODELS.find((m) => m.id === unit.model)
               : undefined;
             const totalPorts =
-              swState?.ok && swState.ports.length > 0
+              telemetryLive && swState && swState.ports.length > 0
                 ? swState.ports.length
                 : unit.ports || modelDef?.ports || 0;
             const sfpCount = unit.type === 'switch' ? modelDef?.sfpCount || 0 : 0;
             const copperCount = Math.max(0, totalPorts - sfpCount);
 
             const renderPort = (portNum: number, idx: number, isSfp: boolean) => {
-              const p =
-                swState?.ports.find((sp) => sp.n === portNum) || swState?.ports[idx];
+              const p = telemetryLive
+                ? swState?.ports.find((sp) => sp.n === portNum) || swState?.ports[idx]
+                : undefined;
               const isPortSel =
                 selectedPort?.unitId === unit.id && selectedPort?.portNum === portNum;
               let cls = 'led-unknown';
-              let title = !snmpSupported
-                ? `Port ${portNum} (No SNMP telemetry on this model — click to view switch or wire cable)`
-                : `Port ${portNum}${isSfp ? ' (SFP)' : ''}`;
+              let title = isOffline
+                ? `Port ${portNum} (${adapterOffline ? 'Monitor link down' : 'Switch offline'})`
+                : !hasPortTelemetry
+                  ? `Port ${portNum} (No SNMP/HTTP telemetry on this model — click to view switch or wire cable)`
+                  : `Port ${portNum}${isSfp ? ' (SFP)' : ''}`;
               if (p) {
                 if (!p.up) {
                   cls = p.downSince ? 'led-down' : 'led-off';

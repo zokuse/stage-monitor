@@ -17,3 +17,6 @@ coverage/
 Thumbs.db
 .env
 .env.*
+
+# Local hardware review checklists
+review/

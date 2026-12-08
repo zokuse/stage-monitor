@@ -9,9 +9,9 @@ export interface DeviceClassification {
 
 const RX = {
   consoleName:
-    /grand ?ma|\bma3\b|\bma2\b|onpc|titan|avolites|chamsys|magicq|hog|eos|\bion\b|onyx|obsidian|quartz|tiger|arena|sapphire|diamond|vista|emerald/i,
+    /grand ?ma|\bma3(?: ?on ?pc)?\b|\bma2(?: ?on ?pc)?\b|onpc|dot2|titan|avolites|chamsys|magicq ?(?:pc)?|hog ?\d*|eos|\bion\b|onyx|obsidian|quartz|tiger|arena|sapphire|diamond|vista|emerald/i,
   laptopConsole:
-    /onpc|on pc|titan (mobile|go|pc)|magicq pc|hog ?pc|nomad|onyx pc|pc suite|mobile|laptop/i,
+    /onpc|on pc|titan (mobile|go|pc)|magicq ?pc|hog ?pc|nomad|onyx ?pc|pc suite|mobile|laptop/i,
   media:
     /resolume|arena|avenue|madmapper|touch ?designer|millumin|disguise|\bd3\b|watchout|pixera|qlab|hippotizer|catalyst|mbox|ventuz|notch|propresenter|playbackpro|\bndi\b/i,
   led: /\bled\b|\bnovastar\b|\bbrompton\b|\bcolorlight\b|\blinsn\b|\btessera\b|\bvx4\b|\bmctrl\b|\bkinet\b/i,
@@ -95,7 +95,9 @@ export function classifyDevice(
 
   // Network switches & routers (explicit switch models first; generic switch/gateway only when
   // not already identifying as lighting DMX/Art-Net/sACN/Dante/QLab/NDI hardware)
-  const explicitSwitchModel = /\b(gigacore|m4250|cbs350|dgs-\w+|tl-sg\w*)\b/i.test(allText);
+  const explicitSwitchModel =
+    /\b(gigacore|m4250|cbs350|dgs-\w+|tl-sg\w*)\b/i.test(allText) ||
+    /tp-link easy smart http monitor/i.test(d.snmpDescr || '');
   const looksNonSwitchMediaOrLighting = Boolean(
     d.artnet ||
       d.seenBy.sacn ||
@@ -143,7 +145,11 @@ export function classifyDevice(
   }
 
   // Lighting
-  if (d.artnet?.style === 'console' || RX.consoleName.test(artName) || RX.consoleVendor.test(d.vendor || '')) {
+  if (
+    d.artnet?.style === 'console' ||
+    RX.consoleName.test([artName, d.sacnName, d.hostName].filter(Boolean).join(' ')) ||
+    RX.consoleVendor.test(d.vendor || '')
+  ) {
     const onLaptop = RX.laptopConsole.test(allText) || RX.laptopVendor.test(d.vendor || '');
     return {
       kind: onLaptop ? 'consoleLaptop' : 'console',
@@ -254,4 +260,41 @@ export function classifyDevice(
     displayName: d.label || d.hostName || brand || d.ip,
     brand,
   };
+}
+
+/**
+ * Unified check for whether a device is a lighting console or onPC lighting host.
+ * Checks classified kind, Art-Net style, vendor OUI, and manual device labels/hostnames.
+ */
+export function isLightingConsoleDevice(
+  d: Pick<
+    DiscoveredDevice,
+    | 'isSelf'
+    | 'label'
+    | 'vendor'
+    | 'hostName'
+    | 'artnet'
+    | 'dante'
+    | 'sacnName'
+    | 'ndi'
+    | 'qlab'
+    | 'networkMidi'
+    | 'citp'
+    | 'psnName'
+    | 'snmpName'
+    | 'snmpDescr'
+    | 'seenBy'
+    | 'ip'
+  > & { kind?: DeviceKind },
+): boolean {
+  if (d.isSelf) return false;
+  if (d.kind === 'console' || d.kind === 'consoleLaptop' || d.artnet?.style === 'console') {
+    return true;
+  }
+  const cls = classifyDevice(d);
+  if (cls.kind === 'console' || cls.kind === 'consoleLaptop') return true;
+  if (d.label && !d.dante && !d.qlab && !(d.ndi && d.ndi.length > 0)) {
+    return RX.consoleName.test(d.label);
+  }
+  return false;
 }

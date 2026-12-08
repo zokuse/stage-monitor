@@ -28,7 +28,7 @@ import type {
   SwitchTarget,
   TimecodeSnapshot,
 } from '../../shared/types';
-import { classifyDevice } from './classifier';
+import { classifyDevice, isLightingConsoleDevice } from './classifier';
 import { evaluateDiagnostics } from './diagnostics';
 import {
   hostsAroundForAddress,
@@ -123,13 +123,30 @@ interface InternalSacnFlow extends Omit<SacnFlow, 'age'> {}
 interface InternalOscFlow extends Omit<OscFlow, 'age'> {}
 interface InternalPtpClock extends Omit<PtpClockInfo, 'age'> {}
 
+interface InternalArtNetPortWatch {
+  everActive: boolean;
+  lastActiveAt: number;
+  dropped: boolean;
+  universe: number;
+}
+
 interface InternalDevice extends Omit<DiscoveredDevice, 'department' | 'kind' | 'displayName'> {
   artnetPortsMap?: Record<string, ArtNetPortInfo>;
+  artnetPortWatch?: Record<string, InternalArtNetPortWatch>;
   artnetLastReply?: number;
+  consoleLastDmxAt?: number;
+  consoleDmxStopLogged?: boolean;
   nameTries?: number;
   snmpAt?: number;
   snmpTries?: number;
   probeHistory?: Array<number | null>;
+}
+
+function sortArtNetPorts(portsMap: Record<string, ArtNetPortInfo>): ArtNetPortInfo[] {
+  return Object.entries(portsMap)
+    .map(([key, port]) => ({ key, port }))
+    .sort((a, b) => a.port.bindIndex - b.port.bindIndex || a.port.port - b.port.port)
+    .map((x) => x.port);
 }
 
 export class NetworkMonitor extends EventEmitter {
@@ -215,7 +232,11 @@ export class NetworkMonitor extends EventEmitter {
     (sev, msg) => this.log(sev, msg),
     (ip, state) => {
       if (this.running && state.ok) {
-        this.recordSnmpDevice(ip, { name: state.name || '', descr: state.descr || '' });
+        this.recordSnmpDevice(ip, {
+          name: state.name || '',
+          descr: state.descr || '',
+          isHttp: state.mode === 'tplink-http',
+        });
       }
     },
   );
@@ -251,6 +272,10 @@ export class NetworkMonitor extends EventEmitter {
 
   public setSwitches(list: SwitchTarget[]): void {
     this.switchWatch.setTargets(list);
+  }
+
+  public acknowledgeSwitchPort(ip: string, portNum?: number): boolean {
+    return this.switchWatch.acknowledgePortDown(ip, portNum);
   }
 
   public log(severity: EngineEvent['severity'], message: string, emitNow = false): void {
@@ -460,6 +485,7 @@ export class NetworkMonitor extends EventEmitter {
 
     this.ensureSelfDevice(selected);
     this.openListeners();
+    this.switchWatch.setAdapterOffline(false);
     this.switchWatch.start();
 
     this.timers.push(setInterval(() => this.sendArtPoll(), 2500));
@@ -893,7 +919,7 @@ export class NetworkMonitor extends EventEmitter {
         const artnet = d.artnet
           ? {
               ...d.artnet,
-              ports: d.artnetPortsMap ? Object.values(d.artnetPortsMap) : d.artnet.ports,
+              ports: d.artnetPortsMap ? sortArtNetPorts(d.artnetPortsMap) : d.artnet.ports,
             }
           : null;
         const hist = d.probeHistory ? [...d.probeHistory] : [];
@@ -1154,7 +1180,7 @@ export class NetworkMonitor extends EventEmitter {
       existing.isRandomMac = isRandom;
       existing.onPrimarySubnet = true;
       existing.onAnyAdapterSubnet = true;
-      existing.online = true;
+      existing.online = !this.adapterOffline;
       existing.lastSeen = now;
       existing.mask = iface.netmask;
       existing.maskSource = 'device';
@@ -1174,7 +1200,7 @@ export class NetworkMonitor extends EventEmitter {
       latencyMs: 0,
       firstSeen: now,
       lastSeen: now,
-      online: true,
+      online: !this.adapterOffline,
       watched: false,
       missedProbes: 0,
       label: this.customLabels.get(iface.address) || 'This Computer',
@@ -1193,19 +1219,20 @@ export class NetworkMonitor extends EventEmitter {
     let dev = this.devices.get(ip);
 
     if (!dev) {
+      const isSelf = Boolean(this.iface && ip === this.iface.address);
       dev = {
         ip,
         mac: null,
         macHistory: [],
         vendor: null,
         isRandomMac: false,
-        isSelf: Boolean(this.iface && ip === this.iface.address),
+        isSelf,
         onPrimarySubnet: this.isOnPrimarySubnet(ip),
         onAnyAdapterSubnet: this.isOnAnyAdapterSubnet(ip),
         latencyMs: null,
         firstSeen: now,
         lastSeen: now,
-        online: true,
+        online: isSelf ? !this.adapterOffline : true,
         watched: this.watchedIps.has(ip),
         missedProbes: 0,
         label: this.customLabels.get(ip) || '',
@@ -1765,16 +1792,65 @@ export class NetworkMonitor extends EventEmitter {
         d.isRandomMac = isLocallyAdministeredMac(artMac);
         d.vendor = d.isRandomMac ? 'Private / Randomized MAC' : lookupVendor(artMac);
       }
-      const portsMap = d.artnetPortsMap || {};
-      parsed.ports.forEach((port, idx) => {
-        portsMap[`${parsed.bindIndex}:${idx}`] = port;
-      });
-      d.artnetPortsMap = portsMap;
-
+      const nowReply = Date.now();
       const isNew = !d.artnetLastReply;
       const wasOffline = Boolean(d.artnetLastReply && !d.online);
-      d.artnetLastReply = Date.now();
-      d.online = true;
+      const portsMap = d.artnetPortsMap || {};
+      const portWatch = d.artnetPortWatch || {};
+      const bindPrefix = `${parsed.bindIndex}:`;
+
+      // Prune stale port keys for this bindIndex if the node reduced its port count
+      for (const existingKey of Object.keys(portsMap)) {
+        if (existingKey.startsWith(bindPrefix)) {
+          const idxStr = existingKey.slice(bindPrefix.length);
+          if (Number(idxStr) >= parsed.ports.length) {
+            delete portsMap[existingKey];
+            delete portWatch[existingKey];
+          }
+        }
+      }
+
+      parsed.ports.forEach((port, idx) => {
+        const key = `${parsed.bindIndex}:${idx}`;
+        const prevWatch = portWatch[key];
+        if (!port.canOutput) {
+          delete portWatch[key];
+        } else if (port.outputActive) {
+          if (prevWatch?.dropped) {
+            this.log(
+              'ok',
+              `${parsed.shortName || d.ip}: Art-Net port (U${port.outUniverse}) DMX output resumed`,
+            );
+          }
+          portWatch[key] = {
+            everActive: true,
+            lastActiveAt: nowReply,
+            dropped: false,
+            universe: port.outUniverse,
+          };
+        } else if (prevWatch) {
+          portWatch[key] = wasOffline
+            ? {
+                everActive: prevWatch.everActive,
+                lastActiveAt: nowReply,
+                dropped: false,
+                universe: port.outUniverse,
+              }
+            : { ...prevWatch, universe: port.outUniverse };
+        }
+        portsMap[key] = {
+          ...port,
+          outputDropped: Boolean(port.canOutput && portWatch[key]?.dropped && !port.outputActive),
+        };
+      });
+      d.artnetPortsMap = portsMap;
+      d.artnetPortWatch = portWatch;
+      const sortedPorts = sortArtNetPorts(portsMap);
+
+      d.artnetLastReply = nowReply;
+      if (!d.isSelf || !this.adapterOffline) {
+        d.online = true;
+      }
       d.missedProbes = 0;
       d.artnet = {
         shortName: parsed.shortName,
@@ -1784,7 +1860,7 @@ export class NetworkMonitor extends EventEmitter {
         oem: parsed.oem,
         esta: parsed.esta,
         mac: artMac || parsed.mac,
-        ports: Object.values(portsMap),
+        ports: sortedPorts,
         lastReply: d.artnetLastReply,
       };
       d.seenBy.artnetReply = true;
@@ -2165,6 +2241,67 @@ export class NetworkMonitor extends EventEmitter {
           dirty = true;
           this.log('problem', `${d.artnet?.shortName || d.ip} stopped answering ArtPoll`);
         }
+
+        // ArtPollReply per-port output drop detection (Active -> Idle for >= 5s while node online)
+        if (d.online && d.artnetPortsMap && d.artnetPortWatch && d.artnet) {
+          let portChanged = false;
+          const entries = Object.entries(d.artnetPortsMap).sort(
+            ([, a], [, b]) => a.bindIndex - b.bindIndex || a.port - b.port,
+          );
+          let outIdx = 0;
+          for (const [key, port] of entries) {
+            if (!port.canOutput) continue;
+            outIdx++;
+            const watch = d.artnetPortWatch[key];
+            if (!port.outputActive && watch?.everActive && !watch.dropped && now - watch.lastActiveAt >= 5000) {
+              watch.dropped = true;
+              port.outputDropped = true;
+              portChanged = true;
+              dirty = true;
+              this.log(
+                'warn',
+                `${d.artnet.shortName || d.label || d.ip} Port ${outIdx} (U${port.outUniverse}) stopped outputting DMX`,
+              );
+            }
+          }
+          if (portChanged) {
+            d.artnet.ports = sortArtNetPorts(d.artnetPortsMap);
+          }
+        }
+
+        // Console output watchdog: detect when lighting console/onPC stops all DMX while PC remains reachable
+        if (isLightingConsoleDevice(d)) {
+          const artList = Array.from(this.artnetFlows.values()).filter((f) => f.src === d.ip);
+          const sacnList = Array.from(this.sacnFlows.values()).filter(
+            (f) => f.src === d.ip && !f.terminated,
+          );
+          const totalConsoleFlows = artList.length + sacnList.length;
+          const activeConsoleFlows =
+            artList.filter((f) => f.active).length + sacnList.filter((f) => f.active).length;
+
+          if (activeConsoleFlows > 0) {
+            d.consoleLastDmxAt = now;
+            if (d.consoleDmxStopLogged) {
+              d.consoleDmxStopLogged = false;
+              this.log('ok', `${d.artnet?.shortName || d.label || d.ip} resumed DMX output`);
+            }
+          } else if (
+            d.online &&
+            d.missedProbes === 0 &&
+            totalConsoleFlows > 0 &&
+            d.consoleLastDmxAt &&
+            !d.consoleDmxStopLogged &&
+            now - d.consoleLastDmxAt >= 5000
+          ) {
+            d.consoleDmxStopLogged = true;
+            dirty = true;
+            this.log(
+              'problem',
+              `${d.artnet?.shortName || d.label || d.ip} stopped all DMX output while PC is still online`,
+            );
+          }
+        }
+
         if (d.dante && now - d.dante.lastSeen > DANTE_OFFLINE_MS && !d.danteOffline) {
           d.danteOffline = true;
           dirty = true;
@@ -2265,17 +2402,22 @@ export class NetworkMonitor extends EventEmitter {
     }
   }
 
-  private recordSnmpDevice(ip: string, r: { name: string; descr: string; community?: string }): void {
+  private recordSnmpDevice(
+    ip: string,
+    r: { name: string; descr: string; community?: string; isHttp?: boolean },
+  ): void {
     const d = this.upsertDevice(ip);
     const wasOffline = !d.online;
     if (r.name && r.name !== d.snmpName) {
-      this.log('ok', `${ip} identified via SNMP as "${r.name}"`);
+      this.log('ok', `${ip} identified via ${r.isHttp ? 'HTTP' : 'SNMP'} as "${r.name}"`);
     }
     d.snmpName = r.name || d.snmpName || null;
     d.snmpDescr = r.descr || d.snmpDescr || null;
     d.snmpAt = Date.now();
     if (r.community) d.snmpCommunity = r.community;
-    d.seenBy.snmp = true;
+    if (!r.isHttp) {
+      d.seenBy.snmp = true;
+    }
     d.online = true;
     d.missedProbes = 0;
     if (wasOffline) {
@@ -2461,6 +2603,16 @@ export class NetworkMonitor extends EventEmitter {
     for (const d of this.devices.values()) {
       d.lastSeen = now;
       if (d.artnetLastReply && d.online) d.artnetLastReply = now;
+      if (d.artnetPortWatch) {
+        for (const watch of Object.values(d.artnetPortWatch)) {
+          if (!watch.dropped) {
+            watch.lastActiveAt = now;
+          }
+        }
+      }
+      if (d.consoleLastDmxAt && !d.consoleDmxStopLogged) {
+        d.consoleLastDmxAt = now;
+      }
       if (d.dante && !d.danteOffline) d.dante.lastSeen = now;
       d.missedProbes = 0;
     }
@@ -2488,6 +2640,10 @@ export class NetworkMonitor extends EventEmitter {
       if (!match) {
         if (!this.adapterOffline) {
           this.adapterOffline = true;
+          for (const d of this.devices.values()) {
+            if (d.isSelf) d.online = false;
+          }
+          this.switchWatch.setAdapterOffline(true);
           this.log('problem', `Network adapter ${this.iface.label} link lost`);
           this.emitSnapshot();
         }
@@ -2504,10 +2660,14 @@ export class NetworkMonitor extends EventEmitter {
       if (wasOffline || ipChanged || extraChanged) {
         this.iface = match;
         this.adapterOffline = false;
+        this.switchWatch.setAdapterOffline(false);
         if (ipChanged && prevIp !== match.address) {
           this.devices.delete(prevIp);
         }
         this.ensureSelfDevice(match);
+        for (const d of this.devices.values()) {
+          if (d.isSelf) d.online = true;
+        }
 
         if (wasOffline || ipChanged) {
           if (wasOffline) {

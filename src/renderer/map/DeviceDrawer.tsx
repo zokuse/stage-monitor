@@ -4,6 +4,7 @@ import type { DmxSubscription, MonitorSnapshot, ShowLayout } from '../../shared/
 import { resolveDeptColors, type MapCardModel } from './signalMapHelpers';
 import { DeviceIcon } from './DeviceIcons';
 import { LiveTimecodeText } from '../components/LiveTimecodeText';
+import { formatDbfs, ltcMeterClipPath } from '../timecode/timecodeManager';
 
 interface DeviceDrawerProps {
   card: MapCardModel | null;
@@ -225,25 +226,52 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
               )}
             </div>
             {dev.artnet.ports.length > 0 && (
-              <div className="dmx-port-pills" style={{ marginTop: 8 }}>
-                {dev.artnet.ports.map((p, idx) => (
-                  <button
-                    key={`${p.bindIndex}-${idx}`}
-                    type="button"
-                    className={`dmx-pill dmx-pill-btn ${p.merging ? 'merge' : p.outputActive ? 'active' : ''}`}
-                    title={`Inspect live ${p.outputSacn ? 'sACN' : 'Art-Net'} DMX channels for U${p.outUniverse}`}
-                    onClick={() =>
-                      onInspectDmx?.({
-                        protocol: p.outputSacn ? 'sacn' : 'artnet',
-                        universe: p.outUniverse,
-                      })
-                    }
-                  >
-                    P{idx + 1} · Out U{p.outUniverse}
-                    {p.merging ? ' (Merge)' : p.outputActive ? ' (Active)' : ''}
-                  </button>
-                ))}
-              </div>
+              <>
+                <div className="dmx-port-pills" style={{ marginTop: 8 }}>
+                  {dev.artnet.ports.map((p, idx) => (
+                    <button
+                      key={`${p.bindIndex}-${p.port}-${idx}`}
+                      type="button"
+                      className={`dmx-pill dmx-pill-btn ${
+                        p.outputDropped
+                          ? 'drop'
+                          : p.merging
+                            ? 'merge'
+                            : p.outputActive
+                              ? 'active'
+                              : ''
+                      }`}
+                      title={`Inspect live ${p.outputSacn ? 'sACN' : 'Art-Net'} DMX channels for U${p.outUniverse}${p.outputDropped ? ' (DMX output dropped!)' : ''}`}
+                      onClick={() =>
+                        onInspectDmx?.({
+                          protocol: p.outputSacn ? 'sacn' : 'artnet',
+                          universe: p.outUniverse,
+                        })
+                      }
+                    >
+                      P{idx + 1} · Out U{p.outUniverse}
+                      {p.outputDropped
+                        ? ' (Drop!)'
+                        : p.merging
+                          ? ' (Merge)'
+                          : p.outputActive
+                            ? ' (Active)'
+                            : ''}
+                    </button>
+                  ))}
+                </div>
+                {dev.artnet.ports.some(
+                  (p) =>
+                    p.canOutput &&
+                    p.outputActive &&
+                    !p.outputSacn &&
+                    !snapshot.artnetFlows.some((f) => f.active && f.universe === p.outUniverse),
+                ) && (
+                  <div style={{ fontSize: 11, color: 'var(--info)', marginTop: 6 }}>
+                    Unicast Art-Net active on node — enable Broadcast or switch Port Mirroring to inspect 512ch DMX frames.
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}
@@ -341,15 +369,13 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>
                     <span>Input Level</span>
                     <span className="mono">
-                      {ltcSource.level > 0.0001
-                        ? `${(20 * Math.log10(ltcSource.level)).toFixed(1)} dBFS`
-                        : '-inf dBFS'}
+                      {formatDbfs(ltcSource.level)}
                     </span>
                   </div>
                   <div className="tc-meter-track">
                     <div
                       className="tc-meter-fill"
-                      style={{ width: `${Math.min(100, Math.round(ltcSource.level * 220))}%` }}
+                      style={{ clipPath: ltcMeterClipPath(ltcSource.level) }}
                     />
                   </div>
                 </div>

@@ -20,6 +20,7 @@ import type {
   MonitorSnapshot,
 } from '../../shared/types';
 import { LiveTimecodeText } from '../components/LiveTimecodeText';
+import { ltcMeterClipPath } from '../timecode/timecodeManager';
 
 export type SideTab = 'alerts' | 'traffic' | 'log';
 export type LogFilter = 'all' | 'warn' | 'problem';
@@ -202,18 +203,39 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
                 <div key={f.id} className={`event-item sev-${f.severity}`}>
                   <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 }}>
                     <div style={{ fontWeight: 600, marginBottom: 2 }}>{f.title}</div>
-                    {f.severity !== 'problem' && onDismissAlert && (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-ghost"
-                        style={{ padding: '1px 5px', flexShrink: 0 }}
-                        onClick={() => onDismissAlert(f.id)}
-                        title="Dismiss warning for this show"
-                        aria-label={`Dismiss ${f.title}`}
-                      >
-                        <X size={11} />
-                      </button>
-                    )}
+                    {(() => {
+                      const m = /^switch-port-down-(\d+\.\d+\.\d+\.\d+)-(\d+)$/.exec(f.id);
+                      if (m) {
+                        return (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            style={{ padding: '1px 6px', fontSize: 10.5, flexShrink: 0 }}
+                            onClick={() =>
+                              void window.stageMonitor?.acknowledgeSwitchPort?.(m[1], Number(m[2]))
+                            }
+                            title="Acknowledge intentional unplug and clear red port state"
+                          >
+                            Clear
+                          </button>
+                        );
+                      }
+                      if (f.severity !== 'problem' && onDismissAlert) {
+                        return (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            style={{ padding: '1px 5px', flexShrink: 0 }}
+                            onClick={() => onDismissAlert(f.id)}
+                            title="Dismiss warning for this show"
+                            aria-label={`Dismiss ${f.title}`}
+                          >
+                            <X size={11} />
+                          </button>
+                        );
+                      }
+                      return null;
+                    })()}
                   </div>
                   <div style={{ color: 'var(--text-muted)' }}>{f.summary}</div>
                   {f.affectedIps && f.affectedIps.length > 0 && onFocusIp && (
@@ -348,6 +370,21 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
                   </div>
                 )}
 
+                {snapshot.findings.some((f) => f.id === 'lighting-artnet-unicast-detected') && (
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: 'var(--info)',
+                      background: 'var(--info-bg)',
+                      border: '1px solid rgba(96, 165, 250, 0.35)',
+                      borderRadius: 7,
+                      padding: '6px 8px',
+                    }}
+                  >
+                    Unicast Art-Net active on node(s). Enable switch Port Mirroring (or Broadcast) to inspect 512ch DMX frames here.
+                  </div>
+                )}
+
                 {sacnSorted.length > 0 && (
                   <div className="uni-group">
                     <div className="uni-group-head">
@@ -478,7 +515,7 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
                   <div className="tc-meter-track">
                     <div
                       className="tc-meter-fill"
-                      style={{ width: `${Math.min(100, Math.round(snapshot.timecode.ltc.level * 220))}%` }}
+                      style={{ clipPath: ltcMeterClipPath(snapshot.timecode.ltc.level) }}
                     />
                   </div>
                 </div>

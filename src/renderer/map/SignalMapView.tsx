@@ -83,6 +83,8 @@ interface SignalMapViewProps {
   activeShowName: string;
   alertMuted: boolean;
   onToggleAlertMuted: () => void;
+  rigProfile?: 'all' | 'lighting';
+  onToggleRigProfile?: () => void;
   onChangeLayout: (next: ShowLayout) => void;
   onDismissWarning?: (id: string) => void;
   onRestoreWarning?: (id: string) => void;
@@ -141,6 +143,8 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   activeShowName,
   alertMuted,
   onToggleAlertMuted,
+  rigProfile = 'all',
+  onToggleRigProfile,
   onChangeLayout,
   onDismissWarning,
   onRestoreWarning,
@@ -1740,14 +1744,25 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
             : 'Listening';
       return {
         key: pr.key,
+        dept: pr.dept,
         label: shortLabels[pr.key] || pr.key,
         state,
         rate: pr.rate,
         title: `${pr.key} (${pr.where}) — ${statusHint}. Click to open Traffic.`,
       };
     });
-    return { adapterSev, nicTitle, protoPills };
-  }, [mergedAlerts, snapshot.adapterOffline, snapshot.iface, snapshot.protocols]);
+    const visibleProtoPills =
+      rigProfile === 'lighting'
+        ? protoPills.filter(
+            (p) =>
+              p.dept === 'lighting' ||
+              p.key === 'OSC' ||
+              p.state === 'live' ||
+              p.state === 'err',
+          )
+        : protoPills;
+    return { adapterSev, nicTitle, protoPills: visibleProtoPills };
+  }, [mergedAlerts, rigProfile, snapshot.adapterOffline, snapshot.iface, snapshot.protocols]);
   const activeTcText = useMemo(() => {
     const mtc = snapshot.timecode.mtc.find((m) => m.running && m.tc);
     if (mtc) return `MTC ${mtc.tc}`;
@@ -1911,7 +1926,11 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       const k = (pairCount[pk] = (pairCount[pk] || 0) + 1);
       const geom = computeCablePath(bFrom, bTo, k - 1);
       const showLabel = isIncident || !edge.active;
-      const displayLabel = !edge.active ? `${edge.label} stopped` : edge.label;
+      const displayLabel = !edge.active
+        ? edge.kind === 'snmp'
+          ? `✕ ${edge.label} down`
+          : `${edge.label} stopped`
+        : edge.label;
       const labelY = showLabel
         ? placeLbl(geom.mid.x, geom.mid.y - (!edge.active ? 22 : 14), displayLabel)
         : 0;
@@ -2098,6 +2117,20 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                     <span>{tcHeaderState.label}</span>
                   )}
                 </button>
+                {onToggleRigProfile && (
+                  <button
+                    type="button"
+                    className={`conn-proto-pill ${rigProfile === 'lighting' ? 'is-live' : 'is-idle'}`}
+                    onClick={onToggleRigProfile}
+                    title={
+                      rigProfile === 'lighting'
+                        ? 'Lighting Focus active (Lighting, OSC & active streams) — click to show All'
+                        : 'Hide idle Sound/Video protocols and focus on Lighting, OSC & Switches'
+                    }
+                  >
+                    <span>{rigProfile === 'lighting' ? 'Lighting Focus' : 'All Protocols'}</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -2533,6 +2566,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                   }
                   switchStateByIp={switchStateByIp}
                   deviceByIp={deviceByIp}
+                  adapterOffline={Boolean(snapshot.adapterOffline)}
                   isRenaming={renaming?.kind === 'rack' && renaming.id === rack.id}
                   renameDraft={renaming?.kind === 'rack' && renaming.id === rack.id ? renaming.draft : ''}
                   onChangeRenameDraft={(val) =>
@@ -2958,8 +2992,18 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                         {c.dmxPorts.slice(0, 8).map((p) => (
                           <span
                             key={p.port}
-                            className={`dmx-pill ${p.merging ? 'merge' : p.active ? 'active' : ''}`}
-                            title={`Port ${p.port}: Universe ${p.universe}${p.merging ? ' (Merging)' : ''}`}
+                            className={`dmx-pill ${
+                              p.dropped ? 'drop' : p.merging ? 'merge' : p.active ? 'active' : ''
+                            }`}
+                            title={`Port ${p.port}: Universe ${p.universe}${
+                              p.dropped
+                                ? ' (DMX output dropped)'
+                                : p.merging
+                                  ? ' (Merging)'
+                                  : p.active
+                                    ? ' (Active)'
+                                    : ' (Idle)'
+                            }`}
                           >
                             P{p.port}·U{p.universe}
                           </span>

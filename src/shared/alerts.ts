@@ -121,3 +121,15 @@ export function partitionDismissibleFindings(
     overallSeverity: computeMaxSeverity(active),
   };
 }
+
+/**
+ * Applies the active rig profile filter to diagnostic findings so Lighting Focus hides non-critical
+ * Sound notices/warnings consistently across counts, banners, category cards, and findings lists.
+ */
+export function filterFindingsForRigProfile(
+  findings: DiagnosticFinding[],
+  rigProfile: 'all' | 'lighting',
+): DiagnosticFinding[] {
+  if (rigProfile !== 'lighting') return findings;
+  return findings.filter((f) => f.category !== 'sound' || f.severity === 'problem');
+}
