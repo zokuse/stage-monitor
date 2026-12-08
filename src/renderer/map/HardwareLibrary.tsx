@@ -1,5 +1,15 @@
 import React, { useState } from 'react';
-import { Image as ImageIcon, Plus, Search, Tag, Trash2 } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Image as ImageIcon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Search,
+  Tag,
+  Trash2,
+} from 'lucide-react';
 import type { Department, DeviceKind, FloorplanBackground, RackUnitType } from '../../shared/types';
 import { RACK_UNIT_CATALOG, SWITCH_MODELS } from './signalMapHelpers';
 import { DEVICE_ICON_LIST, DeviceIcon } from './DeviceIcons';
@@ -42,6 +52,18 @@ export const HardwareLibrary: React.FC<HardwareLibraryProps> = React.memo(({
   const [planIp, setPlanIp] = useState('');
   const [planName, setPlanName] = useState('');
   const [planDept, setPlanDept] = useState<Department>('lighting');
+  const [collapsed, setCollapsed] = useState(false);
+  const [openSec, setOpenSec] = useState<Record<string, boolean>>({
+    zones: true,
+    racks: true,
+    floorplan: false,
+    planned: false,
+    switches: true,
+    units: false,
+    icons: false,
+  });
+
+  const toggleSec = (k: string) => setOpenSec((p) => ({ ...p, [k]: !p[k] }));
 
   const handlePlanSubmit = () => {
     const ip = planIp.trim();
@@ -63,48 +85,92 @@ export const HardwareLibrary: React.FC<HardwareLibraryProps> = React.memo(({
     setPlanIp('');
     setPlanName('');
   };
+
+  if (collapsed) {
+    return (
+      <aside className="hw-library is-collapsed">
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost"
+          onClick={() => setCollapsed(false)}
+          title="Expand Hardware Library"
+          aria-label="Expand Hardware Library"
+        >
+          <PanelLeftOpen size={14} />
+        </button>
+      </aside>
+    );
+  }
+
   return (
     <aside className="hw-library">
-      <div className="hw-section">
-        <div className="hw-title">Canvas &amp; Zones</div>
-        <div className="hw-grid-2">
-          <button type="button" className="btn btn-sm" onClick={() => onAddZone('FOH')}>
-            <Plus size={12} /> FOH Zone
-          </button>
-          <button type="button" className="btn btn-sm" onClick={() => onAddZone('Stage')}>
-            <Plus size={12} /> Stage Zone
-          </button>
-          <button type="button" className="btn btn-sm" onClick={() => onAddLabel()}>
-            <Tag size={12} /> Text Label
-          </button>
-        </div>
+      <div className="hw-lib-header">
+        <span className="hw-title" style={{ marginBottom: 0 }}>Library</span>
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost"
+          style={{ padding: '2px 6px' }}
+          onClick={() => setCollapsed(true)}
+          title="Collapse library to maximize canvas space"
+          aria-label="Collapse Hardware Library"
+        >
+          <PanelLeftClose size={13} />
+        </button>
       </div>
 
       <div className="hw-section">
-        <div className="hw-title">19&quot; Racks</div>
-        <div className="rack-size-row">
-          {[1, 2, 4, 8, 12, 16].map((sz) => (
-            <button
-              key={sz}
-              type="button"
-              className="btn btn-sm"
-              onClick={() => onAddRack(sz)}
-            >
-              +{sz}U
+        <button type="button" className="hw-sec-toggle" onClick={() => toggleSec('zones')}>
+          <span className="hw-title" style={{ marginBottom: 0 }}>Canvas &amp; Zones</span>
+          {openSec.zones ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        </button>
+        {openSec.zones && (
+          <div className="hw-grid-2" style={{ marginTop: 8 }}>
+            <button type="button" className="btn btn-sm" onClick={() => onAddZone('FOH')}>
+              <Plus size={12} /> FOH Zone
             </button>
-          ))}
-        </div>
+            <button type="button" className="btn btn-sm" onClick={() => onAddZone('Stage')}>
+              <Plus size={12} /> Stage Zone
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => onAddLabel()}>
+              <Tag size={12} /> Text Label
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="hw-section">
-        <div className="hw-title">Venue Floorplan</div>
-        {!bg ? (
-          <button type="button" className="btn btn-sm" style={{ width: '100%' }} onClick={onPickBg}>
+        <button type="button" className="hw-sec-toggle" onClick={() => toggleSec('racks')}>
+          <span className="hw-title" style={{ marginBottom: 0 }}>19&quot; Racks</span>
+          {openSec.racks ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        </button>
+        {openSec.racks && (
+          <div className="rack-size-row" style={{ marginTop: 8 }}>
+            {[1, 2, 4, 8, 12, 16].map((sz) => (
+              <button
+                key={sz}
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onAddRack(sz)}
+              >
+                +{sz}U
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="hw-section">
+        <button type="button" className="hw-sec-toggle" onClick={() => toggleSec('floorplan')}>
+          <span className="hw-title" style={{ marginBottom: 0 }}>Venue Floorplan</span>
+          {openSec.floorplan ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        </button>
+        {openSec.floorplan && (!bg ? (
+          <button type="button" className="btn btn-sm" style={{ width: '100%', marginTop: 8 }} onClick={onPickBg}>
             <ImageIcon size={13} />
             Upload Stage Plot / Image
           </button>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11 }}>
               <span style={{ color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {bg.name || 'Floorplan'}
@@ -165,12 +231,16 @@ export const HardwareLibrary: React.FC<HardwareLibraryProps> = React.memo(({
               Reset Position
             </button>
           </div>
-        )}
+        ))}
       </div>
 
       <div className="hw-section">
-        <div className="hw-title">Planned Device (Pre-Pro)</div>
-        <div className="planned-form">
+        <button type="button" className="hw-sec-toggle" onClick={() => toggleSec('planned')}>
+          <span className="hw-title" style={{ marginBottom: 0 }}>Planned Device (Pre-Pro)</span>
+          {openSec.planned ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        </button>
+        {openSec.planned && (
+        <div className="planned-form" style={{ marginTop: 8 }}>
           <input
             type="text"
             className="input mono"
@@ -214,10 +284,16 @@ export const HardwareLibrary: React.FC<HardwareLibraryProps> = React.memo(({
             </button>
           </div>
         </div>
+        )}
       </div>
 
       <div className="hw-section">
-        <div className="hw-title">Network Switches</div>
+        <button type="button" className="hw-sec-toggle" onClick={() => toggleSec('switches')}>
+          <span className="hw-title" style={{ marginBottom: 0 }}>Network Switches</span>
+          {openSec.switches ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        </button>
+        {openSec.switches && (
+        <div style={{ marginTop: 8 }}>
         <input
           type="text"
           className="input mono"
@@ -253,11 +329,17 @@ export const HardwareLibrary: React.FC<HardwareLibraryProps> = React.memo(({
             </button>
           ))}
         </div>
+        </div>
+        )}
       </div>
 
       <div className="hw-section">
-        <div className="hw-title">Rack Units</div>
-        <div className="hw-list">
+        <button type="button" className="hw-sec-toggle" onClick={() => toggleSec('units')}>
+          <span className="hw-title" style={{ marginBottom: 0 }}>Rack Units</span>
+          {openSec.units ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        </button>
+        {openSec.units && (
+        <div className="hw-list" style={{ marginTop: 8 }}>
           {RACK_UNIT_CATALOG.filter((c) => c.type !== 'switch').map((cat) => (
             <button
               key={cat.type}
@@ -270,11 +352,16 @@ export const HardwareLibrary: React.FC<HardwareLibraryProps> = React.memo(({
             </button>
           ))}
         </div>
+        )}
       </div>
 
       <div className="hw-section">
-        <div className="hw-title">Device Icons (Drag onto Card)</div>
-        <div className="icon-grid">
+        <button type="button" className="hw-sec-toggle" onClick={() => toggleSec('icons')}>
+          <span className="hw-title" style={{ marginBottom: 0 }}>Device Icons (Drag onto Card)</span>
+          {openSec.icons ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        </button>
+        {openSec.icons && (
+        <div className="icon-grid" style={{ marginTop: 8 }}>
           {DEVICE_ICON_LIST.map((ic) => (
             <button
               key={ic.kind}
@@ -293,6 +380,7 @@ export const HardwareLibrary: React.FC<HardwareLibraryProps> = React.memo(({
             </button>
           ))}
         </div>
+        )}
       </div>
     </aside>
   );

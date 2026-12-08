@@ -5,12 +5,14 @@ import {
   Map as MapIcon,
   Maximize2,
   Minimize2,
+  Moon,
   Radio,
   RefreshCw,
   RotateCcw,
   Server,
   Settings2,
   ShieldCheck,
+  Sun,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -23,17 +25,23 @@ interface TopBarProps {
   onSelectView: (view: ViewTab) => void;
   snapshot: MonitorSnapshot | null;
   overallSeverityOverride?: DiagnosticSeverity;
+  activeAlertCount?: number;
   activeShowName: string;
   hasResults: boolean;
   isScanning: boolean;
   alertMuted: boolean;
   onToggleAlertMuted: () => void;
+  theme?: 'dark' | 'daylight';
+  onToggleTheme?: () => void;
   onToggleShowMode: () => void;
   updateState: UpdateState | null;
   onCheckUpdates: () => void;
   onDownloadUpdate: () => void;
   onInstallUpdate: () => void;
 }
+
+const IS_MAC =
+  typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent);
 
 function severityLabel(sev: DiagnosticSeverity): string {
   switch (sev) {
@@ -53,11 +61,14 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
   onSelectView,
   snapshot,
   overallSeverityOverride,
+  activeAlertCount = 0,
   activeShowName,
   hasResults,
   isScanning,
   alertMuted,
   onToggleAlertMuted,
+  theme = 'dark',
+  onToggleTheme,
   onToggleShowMode,
   updateState,
   onCheckUpdates,
@@ -76,8 +87,19 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
         setUpdateOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setUpdateOpen(false);
+      }
+    };
     document.addEventListener('mousedown', onDocDown);
-    return () => document.removeEventListener('mousedown', onDocDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
   }, [updateOpen]);
 
   const upStatus = updateState?.status ?? 'idle';
@@ -88,7 +110,7 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
       : null;
 
   return (
-    <header className={`topbar ${showMode ? 'is-fullscreen' : ''}`}>
+    <header className={`topbar ${showMode ? 'is-fullscreen' : ''} ${IS_MAC ? 'is-mac' : ''}`}>
       <div className="brand-group">
         <div className="brand-mark" aria-hidden="true">
           <Radio size={18} />
@@ -112,6 +134,8 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
                 <button
                   type="button"
                   className="update-btn is-downloaded"
+                  aria-expanded={updateOpen}
+                  aria-haspopup="dialog"
                   onClick={() => setUpdateOpen((v) => !v)}
                   title="Update downloaded — ready to restart and install"
                 >
@@ -122,6 +146,8 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
                 <button
                   type="button"
                   className="update-btn is-downloading"
+                  aria-expanded={updateOpen}
+                  aria-haspopup="dialog"
                   onClick={() => setUpdateOpen((v) => !v)}
                   title="Downloading StageMonitor update"
                 >
@@ -132,6 +158,8 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
                 <button
                   type="button"
                   className="update-btn is-available"
+                  aria-expanded={updateOpen}
+                  aria-haspopup="dialog"
                   onClick={() => setUpdateOpen((v) => !v)}
                   title="New StageMonitor release available"
                 >
@@ -142,6 +170,8 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
                 <button
                   type="button"
                   className="update-btn"
+                  aria-expanded={updateOpen}
+                  aria-haspopup="dialog"
                   onClick={() => setUpdateOpen((v) => !v)}
                   title={`StageMonitor v${updateState?.currentVersion || '1.0.0'} — Check for updates`}
                 >
@@ -260,8 +290,10 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
         <button
           type="button"
           className={`nav-tab ${activeView === 'map' ? 'active' : ''}`}
+          aria-current={activeView === 'map' ? 'page' : undefined}
           disabled={!snapshot?.running || isScanning}
           onClick={() => onSelectView('map')}
+          title={!snapshot?.running ? 'Run a pre-show scan in Setup to open Signal Map' : 'Interactive topology & cable map'}
         >
           <MapIcon size={14} />
           Signal Map
@@ -269,8 +301,10 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
         <button
           type="button"
           className={`nav-tab ${activeView === 'devices' ? 'active' : ''}`}
+          aria-current={activeView === 'devices' ? 'page' : undefined}
           disabled={!snapshot?.running || isScanning}
           onClick={() => onSelectView('devices')}
+          title={!snapshot?.running ? 'Run a pre-show scan in Setup to view Devices' : 'Device inventory, watchlist & event log'}
         >
           <Server size={14} />
           Devices
@@ -278,11 +312,20 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
         <button
           type="button"
           className={`nav-tab ${activeView === 'results' ? 'active' : ''}`}
+          aria-current={activeView === 'results' ? 'page' : undefined}
           disabled={!hasResults || isScanning}
           onClick={() => onSelectView('results')}
+          title={
+            !hasResults
+              ? 'Run a pre-show scan in Setup to inspect system health'
+              : `Health diagnostics (${severityLabel(overall)}${activeAlertCount > 0 ? `: ${activeAlertCount}` : ''})`
+          }
         >
-          <ShieldCheck size={14} />
-          Health
+          {hasResults ? <span className={`dot ${overall}`} /> : <ShieldCheck size={14} />}
+          <span>Health</span>
+          {hasResults && activeAlertCount > 0 && (
+            <span className={`nav-tab-count sev-${overall} mono`}>{activeAlertCount}</span>
+          )}
         </button>
       </nav>
 
@@ -294,19 +337,16 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
           onClick={() => onSelectView('setup')}
           title={
             snapshot?.iface
-              ? `${snapshot.iface.label} (${snapshot.iface.mac}) — click to change adapter or timecode settings`
+              ? `${snapshot.iface.label} (${snapshot.iface.mac})${snapshot.adapterOffline ? ' — LINK DISCONNECTED' : ''} — click to change adapter or timecode settings`
               : 'Select network adapter & timecode settings'
           }
         >
           {snapshot?.iface ? (
             <>
-              <span className={`dot ${hasResults ? overall : 'ok'}`} />
-              <span className="mono">
+              <span className={`dot ${snapshot.adapterOffline ? 'problem' : 'ok'}`} />
+              <span className="mono nic-addr">
                 {snapshot.iface.address}/{snapshot.iface.prefix}
               </span>
-              {hasResults && (
-                <span className={`badge badge-${overall}`}>{severityLabel(overall)}</span>
-              )}
               <Settings2 size={12} style={{ opacity: 0.7 }} />
             </>
           ) : (
@@ -316,6 +356,24 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
             </>
           )}
         </button>
+
+        {onToggleTheme && (
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={onToggleTheme}
+            title={
+              theme === 'daylight'
+                ? 'Switch to Dark FOH Mode'
+                : 'Switch to Daylight High-Contrast Mode (outdoor load-in)'
+            }
+            aria-label={
+              theme === 'daylight' ? 'Switch to Dark FOH Mode' : 'Switch to Daylight High-Contrast Mode'
+            }
+          >
+            {theme === 'daylight' ? <Moon size={14} /> : <Sun size={14} />}
+          </button>
+        )}
 
         <button
           type="button"
@@ -329,12 +387,19 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
 
         <button
           type="button"
-          className={`btn btn-sm ${showMode ? 'btn-primary' : 'btn-ghost'}`}
+          className={`btn btn-sm ${showMode ? 'btn-primary' : 'btn-ghost'} show-mode-btn`}
+          disabled={(!snapshot?.running && !showMode) || isScanning}
           onClick={onToggleShowMode}
-          title="Keep display awake and enter fullscreen FOH mode"
+          title={
+            !snapshot?.running && !showMode
+              ? 'Start monitoring an adapter first'
+              : showMode
+                ? 'Exit fullscreen FOH Show Mode (Esc)'
+                : 'Keep display awake and enter fullscreen FOH mode'
+          }
         >
           {showMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-          {showMode ? 'Exit Show Mode' : 'Show Mode'}
+          <span className="show-mode-label">{showMode ? 'Exit Show Mode' : 'Show Mode'}</span>
         </button>
       </div>
     </header>

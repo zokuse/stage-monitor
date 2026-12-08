@@ -1,16 +1,34 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Copy, Download, Minimize2, PinOff, Radio, RefreshCw, Search, Trash2, X } from 'lucide-react';
-import type { MonitorSnapshot } from '../../shared/types';
+import {
+  Clock,
+  Copy,
+  Download,
+  Minimize2,
+  PanelRightClose,
+  PanelRightOpen,
+  PinOff,
+  Radio,
+  RefreshCw,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { classifyProtocolListener } from '../../shared/alerts';
+import type { DmxSubscription, EngineEvent, MonitorSnapshot } from '../../shared/types';
 import { DeviceTable } from '../components/DeviceTable';
 
 interface LiveViewProps {
   snapshot: MonitorSnapshot;
+  initialQuerySeed?: { query: string; seq: number } | null;
   onRunCheck: () => void;
   onToggleWatch: (ip: string, watched: boolean) => void;
   onUpdateLabel: (ip: string, label: string) => void;
   onOpenWebUi: (ip: string) => void;
-  onCopyLog: () => void;
-  onExportLog: (format: 'txt' | 'csv') => void;
+  onLocateOnMap?: (ip: string) => void;
+  onInspectDmx?: (sub: DmxSubscription) => void;
+  onOpenTimecode?: () => void;
+  onCopyLog: (events?: EngineEvent[]) => void;
+  onExportLog: (format: 'txt' | 'csv', events?: EngineEvent[]) => void;
   onClearLog: () => void;
   onExitShowMode: () => void;
 }
@@ -19,10 +37,14 @@ type LogFilter = 'all' | 'warn' | 'problem';
 
 export const LiveView: React.FC<LiveViewProps> = ({
   snapshot,
+  initialQuerySeed,
   onRunCheck,
   onToggleWatch,
   onUpdateLabel,
   onOpenWebUi,
+  onLocateOnMap,
+  onInspectDmx,
+  onOpenTimecode,
   onCopyLog,
   onExportLog,
   onClearLog,
@@ -32,6 +54,7 @@ export const LiveView: React.FC<LiveViewProps> = ({
   const [logQuery, setLogQuery] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   const [showAllListeners, setShowAllListeners] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
 
   useEffect(() => {
     if (!confirmClear) return undefined;
@@ -59,45 +82,14 @@ export const LiveView: React.FC<LiveViewProps> = ({
 
   const listenerRows = useMemo(() => {
     return snapshot.protocols.map((pr) => {
-      const errText = pr.errors.join('; ');
-      if (!pr.listening && errText) {
-        const isBusy = /busy|use|eaddrinuse/i.test(errText);
-        return {
-          key: pr.key,
-          where: pr.where,
-          detail: errText,
-          statusText: isBusy ? 'IN USE' : 'BLOCKED',
-          badgeClass: isBusy ? 'badge-warn' : 'badge-problem',
-          isRelevant: true,
-        };
-      }
-      if (pr.age !== null && pr.age < 3000) {
-        return {
-          key: pr.key,
-          where: pr.where,
-          detail: pr.where,
-          statusText: `ACTIVE · ${pr.rate}/s`,
-          badgeClass: 'badge-ok',
-          isRelevant: true,
-        };
-      }
-      if (pr.total > 0) {
-        return {
-          key: pr.key,
-          where: pr.where,
-          detail: `${pr.total} packets seen (${pr.where})`,
-          statusText: 'SEEN',
-          badgeClass: 'badge-info',
-          isRelevant: true,
-        };
-      }
+      const c = classifyProtocolListener(pr);
       return {
         key: pr.key,
         where: pr.where,
-        detail: pr.where,
-        statusText: 'LISTENING',
-        badgeClass: 'badge-neutral',
-        isRelevant: false,
+        detail: c.detail,
+        statusText: c.label,
+        badgeClass: c.badgeClass,
+        isRelevant: c.isRelevant,
       };
     });
   }, [snapshot.protocols]);
@@ -121,7 +113,22 @@ export const LiveView: React.FC<LiveViewProps> = ({
             )}
           </h1>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {onOpenTimecode && (
+            <button type="button" className="btn btn-ghost" onClick={onOpenTimecode}>
+              <Clock size={14} />
+              Timecode
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => setSidebarOpen((v) => !v)}
+            title={sidebarOpen ? 'Collapse Listeners & Event Log sidebar' : 'Show Listeners & Event Log sidebar'}
+          >
+            {sidebarOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+            <span>{sidebarOpen ? 'Hide Log' : 'Listeners & Log'}</span>
+          </button>
           <button type="button" className="btn" onClick={onRunCheck}>
             <RefreshCw size={14} />
             Rescan
@@ -183,14 +190,20 @@ export const LiveView: React.FC<LiveViewProps> = ({
         </>
       )}
 
-      <div className="live-layout">
+      <div className={`live-layout ${sidebarOpen ? '' : 'no-sidebar'}`}>
         <DeviceTable
           devices={snapshot.devices}
+          artnetFlows={snapshot.artnetFlows}
+          sacnFlows={snapshot.sacnFlows}
+          initialQuerySeed={initialQuerySeed}
           onToggleWatch={onToggleWatch}
           onUpdateLabel={onUpdateLabel}
           onOpenWebUi={onOpenWebUi}
+          onLocateOnMap={onLocateOnMap}
+          onInspectDmx={onInspectDmx}
         />
 
+        {sidebarOpen && (
         <aside className="sidebar-stack">
           <div className="panel-card">
             <div
@@ -272,7 +285,7 @@ export const LiveView: React.FC<LiveViewProps> = ({
                 <Search size={12} color="var(--text-dim)" />
                 <input
                   type="text"
-                  className="input log-search-input"
+                  className="input-bare log-search-input"
                   placeholder="Filter events or IP..."
                   value={logQuery}
                   onChange={(e) => setLogQuery(e.target.value)}
@@ -292,27 +305,27 @@ export const LiveView: React.FC<LiveViewProps> = ({
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
-                disabled={snapshot.events.length === 0}
-                onClick={onCopyLog}
-                title="Copy event log"
+                disabled={filteredEvents.length === 0}
+                onClick={() => onCopyLog(filteredEvents)}
+                title="Copy matching events to clipboard"
               >
                 <Copy size={12} />
               </button>
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
-                disabled={snapshot.events.length === 0}
-                onClick={() => onExportLog('txt')}
-                title="Export TXT"
+                disabled={filteredEvents.length === 0}
+                onClick={() => onExportLog('txt', filteredEvents)}
+                title="Export matching events as TXT"
               >
                 <Download size={12} /> TXT
               </button>
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
-                disabled={snapshot.events.length === 0}
-                onClick={() => onExportLog('csv')}
-                title="Export CSV"
+                disabled={filteredEvents.length === 0}
+                onClick={() => onExportLog('csv', filteredEvents)}
+                title="Export matching events as CSV"
               >
                 <Download size={12} /> CSV
               </button>
@@ -339,18 +352,26 @@ export const LiveView: React.FC<LiveViewProps> = ({
               {filteredEvents.length === 0 ? (
                 <li style={{ color: 'var(--text-dim)', fontSize: 12 }}>No matching events yet.</li>
               ) : (
-                filteredEvents.slice(0, 120).map((ev) => (
-                  <li key={ev.id} className={`event-item sev-${ev.severity}`}>
-                    <span className="event-time">
-                      {new Date(ev.timestamp).toLocaleTimeString()}
-                    </span>
-                    <span>{ev.message}</span>
-                  </li>
-                ))
+                <>
+                  {filteredEvents.slice(0, 120).map((ev) => (
+                    <li key={ev.id} className={`event-item sev-${ev.severity}`}>
+                      <span className="event-time">
+                        {new Date(ev.timestamp).toLocaleTimeString()}
+                      </span>
+                      <span>{ev.message}</span>
+                    </li>
+                  ))}
+                  {filteredEvents.length > 120 && (
+                    <li className="event-trunc-note">
+                      Showing newest 120 of {filteredEvents.length} matching events (Export saves all)
+                    </li>
+                  )}
+                </>
               )}
             </ul>
           </div>
         </aside>
+        )}
       </div>
 
       {snapshot.showMode && (

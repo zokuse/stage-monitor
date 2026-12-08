@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import type {
   CheckOptions,
   CheckProgress,
@@ -6,6 +7,7 @@ import type {
   DiagnosticFinding,
   DiagnosticSeverity,
   DmxSubscription,
+  EngineEvent,
   MonitorSnapshot,
   NetworkInterfaceInfo,
   ReportFormat,
@@ -125,18 +127,79 @@ function readStoredString(key: string): string {
   }
 }
 
+function nicSelectionKey(nic: Pick<NetworkInterfaceInfo, 'name' | 'address'>): string {
+  return `${nic.name}|${nic.address}`;
+}
+
+function resolveNicFromKey(
+  interfaces: NetworkInterfaceInfo[],
+  key: string,
+): NetworkInterfaceInfo | null {
+  if (!key) return null;
+  const sep = key.indexOf('|');
+  if (sep >= 0) {
+    const name = key.slice(0, sep);
+    const addr = key.slice(sep + 1);
+    return (
+      interfaces.find((i) => i.name === name && i.address === addr) ||
+      interfaces.find((i) => i.address === addr) ||
+      interfaces.find((i) => i.name === name && !i.isLinkLocal) ||
+      interfaces.find((i) => i.name === name) ||
+      null
+    );
+  }
+  return (
+    interfaces.find((i) => i.name === key && !i.isLinkLocal) ||
+    interfaces.find((i) => i.name === key) ||
+    null
+  );
+}
+
+function isSameAdapterKey(iface: NetworkInterfaceInfo | null | undefined, key: string): boolean {
+  if (!iface || !key) return false;
+  if (key.includes('|')) {
+    return nicSelectionKey(iface) === key;
+  }
+  return iface.name === key;
+}
+
+interface ToastState {
+  id: number;
+  message: string;
+  tone: 'info' | 'ok' | 'problem';
+  actionLabel?: string;
+  onAction?: () => void;
+}
+
+type ToastInput =
+  | string
+  | {
+      message: string;
+      tone?: 'info' | 'ok' | 'problem';
+      actionLabel?: string;
+      onAction?: () => void;
+      durationMs?: number;
+    };
+
 export const App: React.FC = () => {
   const [view, setView] = useState<ViewTab>('setup');
   const [interfaces, setInterfaces] = useState<NetworkInterfaceInfo[]>([]);
   const [selectedName, setSelectedName] = useState<string>(() => readStoredString('sm.lastNic'));
   const [autoStart, setAutoStart] = useState<boolean>(() => readStoredFlag('sm.autoStart'));
   const [alertMuted, setAlertMuted] = useState<boolean>(() => readStoredFlag('sm.alertMuted'));
+  const [theme, setTheme] = useState<'dark' | 'daylight'>(() =>
+    readStoredString('sm.theme') === 'daylight' ? 'daylight' : 'dark',
+  );
   const [refreshing, setRefreshing] = useState(false);
   const [snapshot, setSnapshot] = useState<MonitorSnapshot | null>(null);
   const [steps, setSteps] = useState<Record<CheckStepId, CheckProgress>>(initialSteps);
   const [lastOptions, setLastOptions] = useState<CheckOptions>({});
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const toastSeqRef = useRef(0);
+  const [mapFocusIp, setMapFocusIp] = useState<{ ip: string; seq: number } | null>(null);
+  const [deviceQuerySeed, setDeviceQuerySeed] = useState<{ query: string; seq: number } | null>(null);
 
   // Shows & Layout
   const [showsData, setShowsData] = useState<ShowListResponse>({
@@ -200,9 +263,27 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
+  const showToast = useCallback((input: ToastInput) => {
+    const opts = typeof input === 'string' ? { message: input } : input;
+    const tone: ToastState['tone'] =
+      opts.tone ?? (/error|failed|could not/i.test(opts.message) ? 'problem' : 'info');
+    const id = ++toastSeqRef.current;
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast({
+      id,
+      message: opts.message,
+      tone,
+      actionLabel: opts.actionLabel,
+      onAction: opts.onAction,
+    });
+    const ms = opts.durationMs ?? (tone === 'problem' ? 5500 : opts.actionLabel ? 4800 : 3200);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast((cur) => (cur?.id === id ? null : cur));
+    }, ms);
   }, []);
 
   const loadInterfaces = useCallback(async () => {
@@ -215,8 +296,9 @@ export const App: React.FC = () => {
       const list = await window.stageMonitor.listInterfaces();
       setInterfaces(list);
       setSelectedName((prev) => {
-        if (prev && list.some((i) => i.name === prev)) return prev;
-        const first = list[0]?.name ?? '';
+        const matched = resolveNicFromKey(list, prev);
+        if (matched) return nicSelectionKey(matched);
+        const first = list[0] ? nicSelectionKey(list[0]) : '';
         if (first) {
           try {
             localStorage.setItem('sm.lastNic', first);
@@ -355,6 +437,10 @@ export const App: React.FC = () => {
       unsubUpdater?.();
       unsubArtTc?.();
       window.clearInterval(tcTimer);
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
       window.removeEventListener('beforeunload', onUnload);
       window.removeEventListener('pointerdown', onGestureUnlock);
       window.removeEventListener('keydown', onGestureUnlock);
@@ -364,9 +450,17 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && snapshot?.showMode && !tcModalOpen && !dmxTarget) {
-        void window.stageMonitor.setShowMode(false);
+      if (e.key !== 'Escape' || e.defaultPrevented || !snapshot?.showMode || tcModalOpen || dmxTarget) {
+        return;
       }
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || targetEl?.isContentEditable) {
+        targetEl?.blur();
+        e.preventDefault();
+        return;
+      }
+      void window.stageMonitor.setShowMode(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -450,10 +544,47 @@ export const App: React.FC = () => {
     [syncSwitchTargets],
   );
 
+  useEffect(() => {
+    if (theme === 'daylight') {
+      document.documentElement.dataset.theme = 'daylight';
+    } else {
+      delete document.documentElement.dataset.theme;
+    }
+  }, [theme]);
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === 'daylight' ? 'dark' : 'daylight';
+      try {
+        localStorage.setItem('sm.theme', next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
   const handleRefreshAudioInputs = useCallback(async () => {
     const list = await timecodeManager.refreshAudioInputs(true);
     setAudioInputs(list);
   }, []);
+
+  const handleRefreshMidi = useCallback(async () => {
+    await timecodeManager.refreshMidi();
+    const tcSnap = timecodeManager.getSnapshot();
+    lastTcJsonRef.current = JSON.stringify(tcSnap);
+    setTimecode(tcSnap);
+    void window.stageMonitor.setTimecodeState(tcSnap).catch(() => {});
+  }, []);
+
+  const handleResetTimecodeJumps = useCallback(() => {
+    timecodeManager.resetJumps();
+    const tcSnap = timecodeManager.getSnapshot();
+    lastTcJsonRef.current = JSON.stringify(tcSnap);
+    setTimecode(tcSnap);
+    void window.stageMonitor.setTimecodeState(tcSnap).catch(() => {});
+    showToast({ message: 'Cleared recent timecode jump counters', tone: 'ok' });
+  }, [showToast]);
 
   const handleChangeLtc = useCallback(
     async (deviceId: string, channel: number) => {
@@ -486,7 +617,10 @@ export const App: React.FC = () => {
             setLtcDeviceId('');
             setLtcChannel(0);
           }
-          showToast(err instanceof Error ? err.message : 'Failed to open audio input');
+          showToast({
+            message: err instanceof Error ? err.message : 'Failed to open audio input',
+            tone: 'problem',
+          });
         }
       }
       if (reqSeq !== ltcReqSeqRef.current) return;
@@ -499,7 +633,7 @@ export const App: React.FC = () => {
   );
 
   const startCheck = useCallback(
-    async (options: CheckOptions) => {
+    async (options: CheckOptions, returnView?: ViewTab) => {
       if (!selectedName) return;
       const scanSeq = ++scanSeqRef.current;
       setErrorMsg(null);
@@ -515,7 +649,7 @@ export const App: React.FC = () => {
 
       const curSnap = latestSnapshotRef.current;
       const alreadyOnSameAdapter = Boolean(
-        curSnap?.running && curSnap.iface?.name === selectedName && sameListenerOpts,
+        curSnap?.running && isSameAdapterKey(curSnap.iface, selectedName) && sameListenerOpts,
       );
 
       if (!alreadyOnSameAdapter) {
@@ -569,7 +703,11 @@ export const App: React.FC = () => {
         [...result.snapshot.findings, ...rackIssues, ...baseDiffs],
         curLayout.dismissedWarnings,
       ).overallSeverity;
-      setView(postSev === 'ok' ? 'map' : 'results');
+      if (returnView === 'devices') {
+        setView('devices');
+      } else {
+        setView(postSev === 'ok' ? 'map' : 'results');
+      }
     },
     [selectedName],
   );
@@ -591,7 +729,7 @@ export const App: React.FC = () => {
     ) {
       return;
     }
-    if (!interfaces.some((i) => i.name === selectedName)) return;
+    if (!resolveNicFromKey(interfaces, selectedName)) return;
     autoStartedRef.current = true;
     void startCheck({});
   }, [autoStart, interfaces, selectedName, snapshot?.running, startCheck, view]);
@@ -667,13 +805,31 @@ export const App: React.FC = () => {
     void window.stageMonitor?.openDeviceWebUi(ip).catch(() => {});
   }, []);
 
+  const handleRestoreWarning = useCallback(
+    (findingId: string) => {
+      const cur = latestLayoutRef.current;
+      const list = cur.dismissedWarnings || [];
+      if (!list.includes(findingId)) return;
+      const next = list.filter((id) => id !== findingId);
+      handleLayoutChange({ ...cur, dismissedWarnings: next.length > 0 ? next : undefined });
+    },
+    [handleLayoutChange],
+  );
+
   const handleDismissWarning = useCallback(
     (findingId: string) => {
       const cur = latestLayoutRef.current;
       const next = Array.from(new Set([...(cur.dismissedWarnings || []), findingId])).slice(-200);
       handleLayoutChange({ ...cur, dismissedWarnings: next });
+      showToast({
+        message: 'Warning dismissed for this show',
+        tone: 'info',
+        actionLabel: 'Undo',
+        onAction: () => handleRestoreWarning(findingId),
+        durationMs: 4800,
+      });
     },
-    [handleLayoutChange],
+    [handleLayoutChange, handleRestoreWarning, showToast],
   );
 
   const handleRestoreWarnings = useCallback(() => {
@@ -681,6 +837,16 @@ export const App: React.FC = () => {
     if (!cur.dismissedWarnings || cur.dismissedWarnings.length === 0) return;
     handleLayoutChange({ ...cur, dismissedWarnings: undefined });
   }, [handleLayoutChange]);
+
+  const handleLocateOnMap = useCallback((ip: string) => {
+    setView('map');
+    setMapFocusIp((prev) => ({ ip, seq: (prev?.seq || 0) + 1 }));
+  }, []);
+
+  const handleJumpToDevice = useCallback((query: string) => {
+    setView('devices');
+    setDeviceQuerySeed((prev) => ({ query, seq: (prev?.seq || 0) + 1 }));
+  }, []);
 
   const handleToggleShowMode = useCallback(() => {
     const next = !snapshot?.showMode;
@@ -696,17 +862,17 @@ export const App: React.FC = () => {
       await flushPendingLayout();
       const res = await window.stageMonitor.exportReport(format);
       if (res.saved) {
-        showToast(`Saved ${format.toUpperCase()} report`);
+        showToast({ message: `Saved ${format.toUpperCase()} report`, tone: 'ok' });
       } else if (res.error) {
-        showToast(`Export error: ${res.error}`);
+        showToast({ message: `Export error: ${res.error}`, tone: 'problem' });
       }
     },
     [flushPendingLayout, showToast],
   );
 
   const handleExportLog = useCallback(
-    async (format: 'txt' | 'csv') => {
-      const events = latestSnapshotRef.current?.events || [];
+    async (format: 'txt' | 'csv', eventsOverride?: EngineEvent[]) => {
+      const events = eventsOverride ?? latestSnapshotRef.current?.events ?? [];
       const content =
         format === 'csv'
           ? [
@@ -724,27 +890,30 @@ export const App: React.FC = () => {
               .join('\n');
       const res = await window.stageMonitor.exportLog(content, format);
       if (res.saved) {
-        showToast(`Saved ${format.toUpperCase()} event log`);
+        showToast(`Saved ${events.length} event(s) as ${format.toUpperCase()}`);
       } else if (res.error) {
-        showToast(`Export error: ${res.error}`);
+        showToast({ message: `Export error: ${res.error}`, tone: 'problem' });
       }
     },
     [showToast],
   );
 
-  const handleCopyLog = useCallback(() => {
-    const events = latestSnapshotRef.current?.events || [];
-    const text = events
-      .map(
-        (ev) =>
-          `${new Date(ev.timestamp).toISOString()} [${ev.severity.toUpperCase()}] ${ev.message}`,
-      )
-      .join('\n');
-    void navigator.clipboard
-      ?.writeText(text)
-      .then(() => showToast('Copied event log'))
-      .catch(() => showToast('Could not copy log'));
-  }, [showToast]);
+  const handleCopyLog = useCallback(
+    (eventsOverride?: EngineEvent[]) => {
+      const events = eventsOverride ?? latestSnapshotRef.current?.events ?? [];
+      const text = events
+        .map(
+          (ev) =>
+            `${new Date(ev.timestamp).toISOString()} [${ev.severity.toUpperCase()}] ${ev.message}`,
+        )
+        .join('\n');
+      void navigator.clipboard
+        ?.writeText(text)
+        .then(() => showToast(`Copied ${events.length} event(s)`))
+        .catch(() => showToast({ message: 'Could not copy log', tone: 'problem' }));
+    },
+    [showToast],
+  );
 
   const handleClearLog = useCallback(() => {
     void window.stageMonitor
@@ -777,12 +946,13 @@ export const App: React.FC = () => {
     return [...rackIssues, ...baselineDiffs];
   }, [layout, snapshot]);
 
-  const effectiveSeverity = useMemo((): DiagnosticSeverity => {
-    if (!snapshot) return 'ok';
-    return partitionDismissibleFindings(
+  const partitionedHealth = useMemo(() => {
+    if (!snapshot) return { activeCount: 0, overallSeverity: 'ok' as DiagnosticSeverity };
+    const part = partitionDismissibleFindings(
       [...snapshot.findings, ...extraLayoutFindings],
       layout.dismissedWarnings,
-    ).overallSeverity;
+    );
+    return { activeCount: part.active.length, overallSeverity: part.overallSeverity };
   }, [extraLayoutFindings, layout.dismissedWarnings, snapshot]);
 
   return (
@@ -792,12 +962,15 @@ export const App: React.FC = () => {
           activeView={view}
           onSelectView={setView}
           snapshot={snapshot}
-          overallSeverityOverride={effectiveSeverity}
+          overallSeverityOverride={partitionedHealth.overallSeverity}
+          activeAlertCount={partitionedHealth.activeCount}
           activeShowName={activeShowName}
           hasResults={hasResults}
           isScanning={view === 'scanning'}
           alertMuted={alertMuted}
           onToggleAlertMuted={handleToggleAlertMuted}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
           onToggleShowMode={handleToggleShowMode}
           updateState={updateState}
           onCheckUpdates={handleCheckUpdates}
@@ -836,12 +1009,16 @@ export const App: React.FC = () => {
           extraFindings={extraLayoutFindings}
           dismissedWarnings={layout.dismissedWarnings}
           onDismissWarning={handleDismissWarning}
+          onRestoreWarning={handleRestoreWarning}
           onRestoreWarnings={handleRestoreWarnings}
           onRunAgain={() => void startCheck(lastOptions)}
           onOpenSignalMap={() => setView('map')}
+          onLocateOnMap={handleLocateOnMap}
           onOpenDevices={() => setView('devices')}
+          onJumpToDevice={handleJumpToDevice}
           onExportReport={(fmt) => void handleExportReport(fmt)}
           onInspectDmx={setDmxTarget}
+          onOpenTimecode={() => setTcModalOpen(true)}
         />
       )}
 
@@ -855,14 +1032,16 @@ export const App: React.FC = () => {
           onToggleAlertMuted={handleToggleAlertMuted}
           onChangeLayout={handleLayoutChange}
           onDismissWarning={handleDismissWarning}
+          onRestoreWarning={handleRestoreWarning}
           onRestoreWarnings={handleRestoreWarnings}
+          focusIpRequest={mapFocusIp}
           onToggleWatch={(ip, w) => void handleToggleWatch(ip, w)}
           onUpdateLabel={(ip, l) => void handleUpdateLabel(ip, l)}
           onOpenWebUi={handleOpenWebUi}
           onInspectDmx={setDmxTarget}
           onOpenTimecode={() => setTcModalOpen(true)}
           onCopyLog={handleCopyLog}
-          onExportLog={(fmt) => void handleExportLog(fmt)}
+          onExportLog={(fmt, evs) => void handleExportLog(fmt, evs)}
           onClearLog={handleClearLog}
           onSaveTemplateFromMap={() => {
             const tplName = `${activeShowName} Template`;
@@ -882,12 +1061,16 @@ export const App: React.FC = () => {
       {view === 'devices' && snapshot && (
         <LiveView
           snapshot={snapshot}
-          onRunCheck={() => void startCheck(lastOptions)}
+          initialQuerySeed={deviceQuerySeed}
+          onRunCheck={() => void startCheck(lastOptions, 'devices')}
           onToggleWatch={(ip, w) => void handleToggleWatch(ip, w)}
           onUpdateLabel={(ip, l) => void handleUpdateLabel(ip, l)}
           onOpenWebUi={handleOpenWebUi}
+          onLocateOnMap={handleLocateOnMap}
+          onInspectDmx={setDmxTarget}
+          onOpenTimecode={() => setTcModalOpen(true)}
           onCopyLog={handleCopyLog}
-          onExportLog={(fmt) => void handleExportLog(fmt)}
+          onExportLog={(fmt, evs) => void handleExportLog(fmt, evs)}
           onClearLog={handleClearLog}
           onExitShowMode={() => void window.stageMonitor.setShowMode(false)}
         />
@@ -931,7 +1114,7 @@ export const App: React.FC = () => {
               await refreshShowsAndLayout();
               showToast('Imported show');
             } else if (res?.error) {
-              showToast(res.error);
+              showToast({ message: res.error, tone: 'problem' });
             }
           }}
           onSaveTemplate={async (name, tplLayout) => {
@@ -974,13 +1157,50 @@ export const App: React.FC = () => {
           selectedLtcChannel={ltcChannel}
           onChangeLtc={(devId, ch) => void handleChangeLtc(devId, ch)}
           onRefreshAudioInputs={() => void handleRefreshAudioInputs()}
+          onRefreshMidi={() => void handleRefreshMidi()}
+          onResetJumps={handleResetTimecodeJumps}
           onClose={() => setTcModalOpen(false)}
         />
       )}
 
       {toast && (
-        <div className="app-toast" role="status" aria-live="polite">
-          {toast}
+        <div
+          className={`app-toast tone-${toast.tone} ${toast.onAction ? 'is-interactive' : ''}`}
+          role={toast.tone === 'problem' ? 'alert' : 'status'}
+          aria-live={toast.tone === 'problem' ? 'assertive' : 'polite'}
+        >
+          <span>{toast.message}</span>
+          {toast.onAction && toast.actionLabel && (
+            <button
+              type="button"
+              className="toast-action-btn"
+              onClick={() => {
+                const act = toast.onAction;
+                if (toastTimerRef.current) {
+                  window.clearTimeout(toastTimerRef.current);
+                  toastTimerRef.current = null;
+                }
+                setToast(null);
+                act?.();
+              }}
+            >
+              {toast.actionLabel}
+            </button>
+          )}
+          <button
+            type="button"
+            className="toast-close-btn"
+            aria-label="Dismiss notification"
+            onClick={() => {
+              if (toastTimerRef.current) {
+                window.clearTimeout(toastTimerRef.current);
+                toastTimerRef.current = null;
+              }
+              setToast(null);
+            }}
+          >
+            <X size={12} />
+          </button>
         </div>
       )}
     </div>

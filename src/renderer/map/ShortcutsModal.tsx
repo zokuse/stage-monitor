@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 
 interface ShortcutsModalProps {
   open: boolean;
@@ -6,6 +6,19 @@ interface ShortcutsModalProps {
 }
 
 export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ open, onClose }) => {
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   return (
@@ -25,82 +38,90 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ open, onClose })
 
         <div className="shortcuts-cols">
           <div>
-            <h3>Select &amp; Rename</h3>
+            <h3>Select &amp; Modes</h3>
+            <p>
+              <span>Toggle Edit mode</span>
+              <kbd>E</kbd>
+            </p>
             <p>
               <span>Marquee select (Edit)</span>
               <kbd>Drag canvas</kbd>
             </p>
             <p>
-              <span>Add / remove item</span>
+              <span>Add / remove item (Edit)</span>
               <kbd>Shift + Click</kbd>
             </p>
             <p>
-              <span>Select all</span>
+              <span>Select all (Edit)</span>
               <kbd>Ctrl/⌘ + A</kbd>
             </p>
             <p>
-              <span>Rename inline</span>
+              <span>Rename card / zone / label (Edit)</span>
               <kbd>Double-click</kbd>
             </p>
             <p>
-              <span>New label on canvas</span>
+              <span>New label on canvas (Edit)</span>
               <kbd>Double-click bg</kbd>
             </p>
             <p>
-              <span>Clear selection / wire</span>
-              <kbd>Esc</kbd>
+              <span>Cancel wire / clear selection</span>
+              <kbd>Esc / Right-click</kbd>
             </p>
           </div>
 
           <div>
             <h3>Edit &amp; Arrange</h3>
             <p>
-              <span>Copy selection</span>
-              <kbd>Ctrl/⌘ + C</kbd>
+              <span>Toggle Wire Cable (Edit)</span>
+              <kbd>W</kbd>
             </p>
             <p>
-              <span>Paste selection</span>
-              <kbd>Ctrl/⌘ + V</kbd>
+              <span>Toggle 10 px grid snap (Edit)</span>
+              <kbd>G</kbd>
             </p>
             <p>
-              <span>Duplicate</span>
+              <span>Copy / Paste zones, racks, labels</span>
+              <kbd>Ctrl/⌘ + C / V</kbd>
+            </p>
+            <p>
+              <span>Duplicate zones, racks, labels</span>
               <kbd>Ctrl/⌘ + D</kbd>
             </p>
             <p>
-              <span>Delete selected</span>
-              <kbd>Delete</kbd>
+              <span>Delete / hide selected (Edit)</span>
+              <kbd>Del / Backspace</kbd>
             </p>
             <p>
-              <span>Undo / Redo</span>
-              <kbd>Ctrl/⌘ + Z / Y</kbd>
+              <span>Undo / Redo (Edit)</span>
+              <kbd>Ctrl/⌘ + Z / Shift+Z</kbd>
+            </p>
+            <p>
+              <span>Nudge 10 / 50 px (Edit)</span>
+              <kbd>Arrows / +Shift</kbd>
             </p>
           </div>
 
           <div>
             <h3>Navigate</h3>
             <p>
-              <span>Nudge 10 px</span>
-              <kbd>← ↑ → ↓</kbd>
-            </p>
-            <p>
-              <span>Nudge 50 px</span>
-              <kbd>Shift + Arrows</kbd>
-            </p>
-            <p>
               <span>Pan canvas anytime</span>
-              <kbd>Space + Drag</kbd>
+              <kbd>Space / Mid-Drag</kbd>
             </p>
             <p>
               <span>Zoom at cursor</span>
-              <kbd>Mouse Wheel</kbd>
+              <kbd>Wheel / + / -</kbd>
             </p>
             <p>
-              <span>Quick search devices</span>
+              <span>Quick search map</span>
               <kbd>Ctrl/⌘ + K</kbd>
             </p>
             <p>
               <span>Fit map to screen</span>
               <kbd>Ctrl/⌘ + 0</kbd>
+            </p>
+            <p>
+              <span>Toggle shortcuts guide</span>
+              <kbd>?</kbd>
             </p>
           </div>
         </div>

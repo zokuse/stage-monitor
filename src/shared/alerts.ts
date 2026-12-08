@@ -1,4 +1,62 @@
-import type { DiagnosticFinding, DiagnosticSeverity } from './types';
+import type {
+  DiagnosticFinding,
+  DiagnosticSeverity,
+  ProtocolStat,
+} from './types';
+
+export interface ListenerStatusClassification {
+  state: 'active' | 'idle' | 'listening' | 'busy' | 'error';
+  label: string;
+  compactLabel: string;
+  badgeClass: 'badge-ok' | 'badge-info' | 'badge-warn' | 'badge-problem' | 'badge-neutral';
+  detail: string;
+  isRelevant: boolean;
+}
+
+export function classifyProtocolListener(
+  pr: ProtocolStat,
+): ListenerStatusClassification {
+  const errText = pr.errors.join('; ');
+  if (!pr.listening && errText) {
+    const isBusy = /busy|use|eaddrinuse/i.test(errText);
+    return {
+      state: isBusy ? 'busy' : 'error',
+      label: isBusy ? 'IN USE' : 'BLOCKED',
+      compactLabel: isBusy ? 'In Use' : 'Error',
+      badgeClass: isBusy ? 'badge-warn' : 'badge-problem',
+      detail: errText,
+      isRelevant: true,
+    };
+  }
+  if (pr.age !== null && pr.age < 3000) {
+    return {
+      state: 'active',
+      label: `ACTIVE · ${pr.rate}/s`,
+      compactLabel: `${pr.rate}/s`,
+      badgeClass: 'badge-ok',
+      detail: pr.where,
+      isRelevant: true,
+    };
+  }
+  if (pr.total > 0) {
+    return {
+      state: 'idle',
+      label: 'SEEN · IDLE',
+      compactLabel: 'Seen',
+      badgeClass: 'badge-info',
+      detail: `${pr.total} packets seen (${pr.where})`,
+      isRelevant: true,
+    };
+  }
+  return {
+    state: 'listening',
+    label: 'LISTENING',
+    compactLabel: 'Idle',
+    badgeClass: 'badge-neutral',
+    detail: pr.where,
+    isRelevant: false,
+  };
+}
 
 export const ALERT_SEVERITY_RANK: Record<DiagnosticSeverity, number> = {
   problem: 3,

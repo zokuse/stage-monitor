@@ -9,11 +9,28 @@ interface DmxViewerModalProps {
   onClose: () => void;
 }
 
+type DmxDisplayMode = 'bars' | 'dec' | 'pct' | 'hex';
+
 interface UniverseOption {
   key: string;
   shortLabel: string;
   title: string;
   sub: DmxSubscription;
+  isMerge?: boolean;
+  cidShort?: string;
+}
+
+const DMX_DISPLAY_MODES: Array<{ id: DmxDisplayMode; label: string }> = [
+  { id: 'bars', label: 'Bars' },
+  { id: 'dec', label: 'Dec' },
+  { id: 'pct', label: 'Pct' },
+  { id: 'hex', label: 'Hex' },
+];
+
+function formatCellValue(raw: number, mode: DmxDisplayMode): string {
+  if (mode === 'pct') return `${Math.round((raw / 255) * 100)}%`;
+  if (mode === 'hex') return raw.toString(16).toUpperCase().padStart(2, '0');
+  return String(raw);
 }
 
 const TOOLTIP_W = 196;
@@ -56,6 +73,7 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
   const [streamStale, setStreamStale] = useState(false);
   const [paused, setPaused] = useState(false);
   const [activeOnly, setActiveOnly] = useState(false);
+  const [displayMode, setDisplayMode] = useState<DmxDisplayMode>('bars');
   const [channelQuery, setChannelQuery] = useState('');
   const [selectedCh, setSelectedCh] = useState<number | null>(null);
   const [metaText, setMetaText] = useState<{
@@ -67,6 +85,7 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const scopeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const tipTitleRef = useRef<HTMLDivElement | null>(null);
@@ -99,6 +118,7 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
     paused: false,
     activeOnly: false,
     channelSet: null as Set<number> | null,
+    displayMode: 'bars' as DmxDisplayMode,
   });
 
   const gridMetricsRef = useRef({
@@ -112,7 +132,7 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
   });
 
   const channelSet = useMemo(() => parseChannelFilter(channelQuery), [channelQuery]);
-  optsRef.current = { paused, activeOnly, channelSet };
+  optsRef.current = { paused, activeOnly, channelSet, displayMode };
   selectedChRef.current = selectedCh;
 
   const snapshotRef = useRef(snapshot);
@@ -365,13 +385,13 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
       fctx.font = `600 ${numSize}px "Segoe UI", -apple-system, ui-monospace, monospace`;
       fctx.textAlign = 'center';
       fctx.textBaseline = 'top';
-      fctx.fillStyle = '#94a3b8';
+      fctx.fillStyle = '#cbd5e1';
       for (let i = 0; i < 512; i++) {
         const col = i % cols;
         const row = Math.floor(i / cols);
         const x = pad + col * (cellW + colGap);
         const y = pad + row * (cellH + rowGap);
-        fctx.fillText(String(i + 1), x + cellW / 2, y + 3);
+        fctx.fillText(String(i + 1), x + cellW / 2, y + 3.5);
       }
     }
   }, []);
@@ -434,8 +454,8 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
         ctx.fillRect(x, y + cellH - 1 - levelH, Math.max(1, cellW - 2), 2);
       }
 
-      // Batch 2: full (255) vertical level meters (#00e676 body + #86efac luminous cap)
-      ctx.fillStyle = 'rgba(0, 230, 118, 0.34)';
+      // Batch 2: full (255) vertical level meters (#00e676 body + #86efac top cap)
+      ctx.fillStyle = 'rgba(0, 230, 118, 0.24)';
       for (let i = 0; i < 512; i++) {
         const raw = ch[i] || 0;
         if (raw < 255) continue;
@@ -453,8 +473,8 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
         const col = i % cols;
         const row = Math.floor(i / cols);
         const x = pad + col * (cellW + colGap) + 1;
-        const y = pad + row * (cellH + rowGap) + 1;
-        ctx.fillRect(x, y, Math.max(1, cellW - 2), 2);
+        const y = pad + row * (cellH + rowGap);
+        ctx.fillRect(x, y, Math.max(1, cellW - 2), 1.5);
       }
 
       // Batch 3: active bottom lines & active borders so lit pads pop off the tray
@@ -508,11 +528,53 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
       }
       ctx.stroke();
 
-      // Blit pre-rendered static channel numbers on top (zero fillText!)
+      // Blit pre-rendered static channel numbers on top (zero fillText in Bars mode!)
       ctx.drawImage(fg, 0, 0, w, h);
 
+      // Optional live per-cell numeric readout (Dec / Pct / Hex)
+      const { activeOnly: onlyAct, channelSet: filterSet, displayMode: mode } = optsRef.current;
+      if (mode !== 'bars') {
+        const valSize = Math.max(8, Math.min(11, Math.floor(Math.min(cellW * 0.29, cellH * 0.34))));
+        ctx.font = `700 ${valSize}px "JetBrains Mono", "Cascadia Mono", ui-monospace, monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        const valYOffset = Math.max(4, Math.min(6, Math.floor(cellH * 0.16)));
+
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.45)';
+        for (let i = 0; i < 512; i++) {
+          const raw = ch[i] || 0;
+          if (raw > 0) continue;
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          const x = pad + col * (cellW + colGap);
+          const y = pad + row * (cellH + rowGap);
+          ctx.fillText(formatCellValue(0, mode), x + cellW / 2, y + cellH - valYOffset);
+        }
+
+        ctx.fillStyle = '#e0f2fe';
+        for (let i = 0; i < 512; i++) {
+          const raw = ch[i] || 0;
+          if (raw <= 0 || raw >= 255) continue;
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          const x = pad + col * (cellW + colGap);
+          const y = pad + row * (cellH + rowGap);
+          ctx.fillText(formatCellValue(raw, mode), x + cellW / 2, y + cellH - valYOffset);
+        }
+
+        ctx.fillStyle = '#bbf7d0';
+        for (let i = 0; i < 512; i++) {
+          const raw = ch[i] || 0;
+          if (raw < 255) continue;
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          const x = pad + col * (cellW + colGap);
+          const y = pad + row * (cellH + rowGap);
+          ctx.fillText(formatCellValue(raw, mode), x + cellW / 2, y + cellH - valYOffset);
+        }
+      }
+
       // Search / Active-only dim overlay & search highlight outline
-      const { activeOnly: onlyAct, channelSet: filterSet } = optsRef.current;
       const hasSearch = Boolean(filterSet && filterSet.size > 0);
       if (hasSearch || onlyAct) {
         ctx.fillStyle = 'rgba(11, 15, 23, 0.72)';
@@ -754,19 +816,7 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
 
   useEffect(() => {
     scheduleDraw();
-  }, [activeOnly, channelSet, paused, selectedCh, scheduleDraw]);
-
-  useEffect(() => {
-    if (!target) return undefined;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopImmediatePropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [onClose, target]);
+  }, [activeOnly, channelSet, displayMode, paused, selectedCh, scheduleDraw]);
 
   const universeOptions = useMemo<UniverseOption[]>(() => {
     const list: UniverseOption[] = [];
@@ -784,21 +834,27 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
         shortLabel: `Art U${f.universe}${suffix}`,
         title: `Art-Net Universe ${f.universe} · ${f.src} (${f.active ? `${f.rate} Hz` : 'Stopped'})`,
         sub: { protocol: 'artnet', universe: f.universe, src: f.src },
+        isMerge: multi,
       });
     }
-    const sacnSorted = [...snapshot.sacnFlows].sort((a, b) => a.universe - b.universe);
+    const sacnSorted = [...snapshot.sacnFlows].sort(
+      (a, b) => a.universe - b.universe || b.priority - a.priority,
+    );
     const sacnUniCounts = new Map<number, number>();
     for (const f of sacnSorted) sacnUniCounts.set(f.universe, (sacnUniCounts.get(f.universe) || 0) + 1);
     for (const f of sacnSorted) {
       const key = `sacn|${f.universe}|${f.src}|${f.cid}`;
       seenKeys.add(key);
       const multi = (sacnUniCounts.get(f.universe) || 0) > 1;
-      const suffix = multi ? ` · ${f.name || `.${f.src.split('.').pop()}`}` : '';
+      const cidShort = f.cid ? f.cid.slice(0, 4).toUpperCase() : '';
+      const suffix = multi ? ` · P${f.priority}${cidShort ? `·${cidShort}` : ''}` : '';
       list.push({
         key,
         shortLabel: `sACN U${f.universe}${suffix}`,
-        title: `sACN Universe ${f.universe} · ${f.name || f.src} (${f.active ? `${f.rate} Hz` : 'Stopped'})`,
+        title: `sACN Universe ${f.universe} · Prio ${f.priority}${cidShort ? ` · CID ${f.cid.slice(0, 8)}` : ''} · ${f.name || f.src} (${f.active ? `${f.rate} Hz` : 'Stopped'})`,
         sub: { protocol: 'sacn', universe: f.universe, src: f.src, cid: f.cid },
+        isMerge: multi,
+        cidShort,
       });
     }
     if (target) {
@@ -823,6 +879,84 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
     }
     return list;
   }, [snapshot.artnetFlows, snapshot.sacnFlows, target]);
+
+  const selectedKey = target
+    ? `${target.protocol}|${target.universe}|${target.src || ''}|${target.cid || ''}`
+    : '';
+
+  const selectChannelForScope = useCallback(
+    (chIdx: number | null) => {
+      selectedChRef.current = chIdx;
+      historySamplesRef.current =
+        chIdx !== null && frameRef.current ? [frameRef.current.channels[chIdx] || 0] : [];
+      setSelectedCh(chIdx);
+      scheduleDraw();
+      if (chIdx !== null) {
+        window.requestAnimationFrame(() => {
+          updateScopeReadout();
+          drawScopeNow();
+        });
+      }
+    },
+    [drawScopeNow, scheduleDraw, updateScopeReadout],
+  );
+
+  useEffect(() => {
+    if (!target) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        onClose();
+        return;
+      }
+      const el = e.target as HTMLElement | null;
+      const inInput =
+        el instanceof HTMLInputElement ||
+        el instanceof HTMLTextAreaElement ||
+        el instanceof HTMLSelectElement;
+      if (inInput) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setPaused((p) => !p);
+      } else if (e.key === '/') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      } else if ((e.key === '[' || e.key === ']') && universeOptions.length > 1) {
+        e.preventDefault();
+        const curIdx = universeOptions.findIndex((o) => o.key === selectedKey);
+        const dir = e.key === ']' ? 1 : -1;
+        const nextIdx =
+          curIdx < 0
+            ? 0
+            : (curIdx + dir + universeOptions.length) % universeOptions.length;
+        const opt = universeOptions[nextIdx];
+        if (opt && opt.key !== selectedKey) onChangeTarget(opt.sub);
+      } else if (
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown'
+      ) {
+        e.preventDefault();
+        const delta =
+          e.key === 'ArrowLeft'
+            ? -1
+            : e.key === 'ArrowRight'
+              ? 1
+              : e.key === 'ArrowUp'
+                ? -32
+                : 32;
+        const cur = selectedChRef.current;
+        const next = cur === null ? 0 : Math.max(0, Math.min(511, cur + delta));
+        if (next !== cur) selectChannelForScope(next);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [onChangeTarget, onClose, selectChannelForScope, selectedKey, target, universeOptions]);
 
   const hitTestCell = useCallback((clientX: number, clientY: number): number | null => {
     const canvas = canvasRef.current;
@@ -867,19 +1001,9 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
       const hitIdx = hitTestCell(e.clientX, e.clientY);
       if (hitIdx === null) return;
       const next = selectedChRef.current === hitIdx ? null : hitIdx;
-      selectedChRef.current = next;
-      historySamplesRef.current =
-        next !== null && frameRef.current ? [frameRef.current.channels[next] || 0] : [];
-      setSelectedCh(next);
-      scheduleDraw();
-      if (next !== null) {
-        window.requestAnimationFrame(() => {
-          updateScopeReadout();
-          drawScopeNow();
-        });
-      }
+      selectChannelForScope(next);
     },
-    [drawScopeNow, hitTestCell, scheduleDraw, updateScopeReadout],
+    [hitTestCell, selectChannelForScope],
   );
 
   const handleCanvasLeave = useCallback(() => {
@@ -902,7 +1026,10 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
 
   if (!target) return null;
 
-  const selectedKey = `${target.protocol}|${target.universe}|${target.src || ''}|${target.cid || ''}`;
+  const uniSourceCount =
+    target.protocol === 'artnet'
+      ? snapshot.artnetFlows.filter((f) => f.universe === target.universe).length
+      : snapshot.sacnFlows.filter((f) => f.universe === target.universe).length;
 
   return (
     <div className="dmx-backdrop" onClick={onClose}>
@@ -925,13 +1052,14 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
                 <button
                   key={opt.key}
                   type="button"
-                  className={`dmx-uni-btn ${opt.key === selectedKey ? 'active' : ''}`}
+                  className={`dmx-uni-btn ${opt.key === selectedKey ? 'active' : ''} ${opt.isMerge ? 'is-merge' : ''}`}
                   title={opt.title}
                   onClick={() => {
                     if (opt.key !== selectedKey) onChangeTarget(opt.sub);
                   }}
                 >
-                  {opt.shortLabel}
+                  <span>{opt.shortLabel}</span>
+                  {opt.isMerge && <span className="dmx-merge-tag">MERGE</span>}
                 </button>
               ))}
             </div>
@@ -950,6 +1078,7 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
               type="button"
               className={`btn btn-sm ${paused ? 'dmx-btn-frozen' : 'btn-ghost'}`}
               onClick={() => setPaused((p) => !p)}
+              title={paused ? 'Resume live stream (Space)' : 'Freeze current DMX frame (Space)'}
             >
               {paused ? <Play size={12} /> : <Pause size={12} />}
               {paused ? 'Resume' : 'Freeze'}
@@ -963,16 +1092,32 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
 
         <div className="dmx-workspace">
           <div className="dmx-workspace-head">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
               <span className="dmx-workspace-title">
-                {target.protocol === 'artnet' ? 'ART-NET' : 'sACN'} UNIVERSE {target.universe} (512 CHANNELS)
+                {target.protocol === 'artnet' ? 'ART-NET' : 'sACN'} U{target.universe} (512 CH)
               </span>
               <div className="dmx-telemetry mono">
-                <span className={`dot ${hasFrame ? (paused || streamStale ? 'warn' : 'ok') : 'warn'}`} />
-                <span ref={rateTextRef} className="dmx-tele-hi" style={{ display: hasFrame ? undefined : 'none' }} />
+                <span className={`dot ${hasFrame ? (paused ? 'warn' : streamStale ? 'problem' : 'ok') : 'warn'}`} />
+                {hasFrame && paused && <span className="dmx-tele-warn">FROZEN</span>}
+                <span
+                  ref={rateTextRef}
+                  className={streamStale ? 'dmx-tele-bad' : 'dmx-tele-hi'}
+                  style={{ display: hasFrame && !paused ? undefined : 'none' }}
+                />
                 <span className="dmx-tele-sep" style={{ display: hasFrame ? undefined : 'none' }}>·</span>
                 <span ref={activeTextRef} style={{ display: hasFrame ? undefined : 'none' }} />
                 {!hasFrame && <span>Listening...</span>}
+                {uniSourceCount > 1 && (
+                  <>
+                    <span className="dmx-tele-sep">·</span>
+                    <span
+                      className="dmx-tele-merge"
+                      title={`${uniSourceCount} concurrent sources detected on Universe ${target.universe}`}
+                    >
+                      MERGE ×{uniSourceCount}
+                    </span>
+                  </>
+                )}
                 {metaText.senderLabel && (
                   <>
                     <span className="dmx-tele-sep">·</span>
@@ -982,37 +1127,68 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
                 {metaText.priority !== undefined && (
                   <>
                     <span className="dmx-tele-sep">·</span>
-                    <span>Prio {metaText.priority}</span>
+                    <span>P{metaText.priority}</span>
                   </>
                 )}
+                {target.cid && (
+                  <>
+                    <span className="dmx-tele-sep">·</span>
+                    <span>CID {target.cid.slice(0, 4).toUpperCase()}</span>
+                  </>
+                )}
+                <span className="dmx-tele-sep" style={{ display: hasFrame ? undefined : 'none' }}>
+                  ·
+                </span>
                 <span
                   ref={seqSpanRef}
-                  className="dmx-tele-sep"
+                  className="dmx-tele-src"
                   style={{ display: hasFrame ? undefined : 'none' }}
                 />
               </div>
+              <span className="dmx-hint">
+                {selectedCh !== null
+                  ? '←/→/↑/↓ step ch · Esc close'
+                  : 'Click cell for scope · Space freeze · / search'}
+              </span>
             </div>
 
-            <div className="dmx-search-wrap">
-              <Search size={13} color="var(--text-dim)" />
-              <input
-                type="text"
-                className="input dmx-search-input"
-                placeholder="Highlight ch (e.g. 1-32)"
-                value={channelQuery}
-                onChange={(e) => setChannelQuery(e.target.value)}
-              />
-              {channelQuery && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-ghost"
-                  style={{ padding: '2px 5px' }}
-                  onClick={() => setChannelQuery('')}
-                  aria-label="Clear search"
-                >
-                  <X size={11} />
-                </button>
-              )}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              <div className="dmx-mode-group" role="group" aria-label="DMX value display mode">
+                {DMX_DISPLAY_MODES.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={`dmx-mode-btn ${displayMode === m.id ? 'active' : ''}`}
+                    onClick={() => setDisplayMode(m.id)}
+                    title={`Show channels as ${m.label}`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="dmx-search-wrap">
+                <Search size={13} color="var(--text-dim)" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  className="input-bare dmx-search-input"
+                  placeholder="Ch / range (/)"
+                  value={channelQuery}
+                  onChange={(e) => setChannelQuery(e.target.value)}
+                />
+                {channelQuery && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ padding: '2px 5px' }}
+                    onClick={() => setChannelQuery('')}
+                    aria-label="Clear search"
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 

@@ -185,8 +185,10 @@ export class TimecodeManager {
   private midiInputs: string[] = [];
   private midiError: string | null = null;
   private midiInitialized = false;
+  private midiAccess: MIDIAccess | null = null;
 
   private ltcState: InternalLtcState | null = null;
+  private lastLevelNotifyAt = 0;
   private audioInputs: AudioInputOption[] = [];
   private audioHandles: {
     ctx: AudioContext;
@@ -320,6 +322,10 @@ export class TimecodeManager {
       } catch {
         access = await navigator.requestMIDIAccess({ sysex: false });
       }
+      if (this.midiAccess && this.midiAccess !== access) {
+        this.midiAccess.onstatechange = null;
+      }
+      this.midiAccess = access;
       this.midiError = null;
       const hookInputs = () => {
         this.midiInputs = [];
@@ -338,6 +344,36 @@ export class TimecodeManager {
     } catch (err) {
       this.midiError = err instanceof Error ? err.message : String(err);
     }
+  }
+
+  public async refreshMidi(): Promise<void> {
+    if (this.midiAccess) {
+      this.midiAccess.onstatechange = null;
+      this.midiAccess = null;
+    }
+    this.midiInitialized = false;
+    await this.initMidi();
+    this.scheduleLiveNotify();
+  }
+
+  public resetJumps(): void {
+    for (const st of this.mtcMap.values()) {
+      st.jumps = [];
+    }
+    if (this.ltcState) {
+      this.ltcState.jumps = [];
+    }
+    this.scheduleLiveNotify();
+  }
+
+  public getLtcLevel(): number {
+    const s = this.ltcState;
+    if (!s) return 0;
+    const nowPerf = performance.now();
+    if (s.lastLevelAt > 0 && nowPerf - s.lastLevelAt > 1500) {
+      s.level = 0;
+    }
+    return s.level;
   }
 
   private getOrCreateMtcState(name: string): InternalMtcState {
@@ -596,7 +632,12 @@ export class TimecodeManager {
       const msg = ev.data;
       if (msg.type === 'level' && typeof msg.rms === 'number') {
         st.level = msg.rms;
-        st.lastLevelAt = performance.now();
+        const now = performance.now();
+        st.lastLevelAt = now;
+        if (now - this.lastLevelNotifyAt >= 48) {
+          this.lastLevelNotifyAt = now;
+          this.scheduleLiveNotify();
+        }
         return;
       }
       if (msg.type === 'frame' && msg.frame) {

@@ -88,6 +88,7 @@ export const RackFaceplate: React.FC<RackFaceplateProps> = React.memo(({
             onKeyDown={(e) => {
               if (e.key === 'Enter') onCommitRename();
               if (e.key === 'Escape') {
+                e.preventDefault();
                 if (onCancelRename) onCancelRename();
                 else onCommitRename();
               }
@@ -199,7 +200,7 @@ export const RackFaceplate: React.FC<RackFaceplateProps> = React.memo(({
               <div
                 key={unit.id}
                 className={`rack-unit faceplate-${unit.type} ${isUnitSel ? 'selected' : ''} ${isOffline ? 'unit-offline' : ''}`}
-                style={{ minHeight: RACK_UNIT_H - 4 }}
+                style={{ height: RACK_UNIT_H - 4, minHeight: RACK_UNIT_H - 4 }}
                 onMouseEnter={() => onHoverEntity(unit.id)}
                 onMouseLeave={() => onHoverEntity(null)}
                 onMouseDown={(e) => {
@@ -235,28 +236,59 @@ export const RackFaceplate: React.FC<RackFaceplateProps> = React.memo(({
                     </span>
                   </div>
 
-                  {unit.type === 'switch' && totalPorts > 0 && (
-                    <div className="faceplate-strip">
-                      <div className="rj45-bank">
-                        {Array.from({ length: Math.min(copperCount, 24) }).map((_, i) =>
-                          renderPort(i + 1, i, false),
-                        )}
-                      </div>
-                      {sfpCount > 0 && (
-                        <div className="sfp-bank">
-                          {Array.from({ length: sfpCount }).map((_, i) =>
-                            renderPort(copperCount + i + 1, copperCount + i, true),
+                  {unit.type === 'switch' && totalPorts > 0 && (() => {
+                    const shownCopper = Math.min(copperCount, 48);
+                    const denseCopper = shownCopper > 12;
+                    const cols = denseCopper ? Math.ceil(shownCopper / 2) : shownCopper;
+                    return (
+                      <div className="faceplate-strip">
+                        <div
+                          className={`rj45-bank ${denseCopper ? 'is-dense' : ''}`}
+                          style={
+                            denseCopper
+                              ? { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }
+                              : undefined
+                          }
+                        >
+                          {Array.from({ length: shownCopper }).map((_, i) =>
+                            renderPort(i + 1, i, false),
                           )}
                         </div>
-                      )}
-                    </div>
-                  )}
+                        {sfpCount > 0 && (
+                          <div className="sfp-bank">
+                            {Array.from({ length: sfpCount }).map((_, i) =>
+                              renderPort(copperCount + i + 1, copperCount + i, true),
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {unit.type !== 'switch' && totalPorts > 0 && (
                     <div className="dmx-dots">
-                      {Array.from({ length: Math.min(totalPorts, 12) }).map((_, i) => (
-                        <span key={i} className="xlr-dot" title={`Port ${i + 1}`} />
-                      ))}
+                      {Array.from({ length: Math.min(totalPorts, 12) }).map((_, i) => {
+                        const portNum = i + 1;
+                        const isPortSel =
+                          selectedPort?.unitId === unit.id && selectedPort?.portNum === portNum;
+                        return (
+                          <button
+                            key={portNum}
+                            type="button"
+                            className={`xlr-dot ${isPortSel ? 'selected' : ''}`}
+                            title={`Port ${portNum}${editing || cableMode ? ' — click or wire' : ''}`}
+                            onMouseDown={(e) => {
+                              e.stopPropagation();
+                              if (cableMode) {
+                                onWireEndpointClick(e, unit.id, portNum);
+                              } else {
+                                onSelectPort(e, unit.id, portNum);
+                              }
+                            }}
+                            onMouseUp={(e) => onWireEndpointDrop?.(e, unit.id, portNum)}
+                          />
+                        );
+                      })}
                     </div>
                   )}
                 </div>

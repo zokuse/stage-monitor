@@ -4,6 +4,7 @@ import {
   buildMapCards,
   captureBaseline,
   cardDimensions,
+  computeAnchoredCablePath,
   computeCablePath,
   deriveAutoEdges,
   deriveSnmpMacEdges,
@@ -854,5 +855,69 @@ describe('signalMapHelpers', () => {
     };
 
     expect(evaluateCableStatus(layout.cables[0], snap, layout)).toBe('idle');
+  });
+
+  it('routes port cables orthogonally per switch port, places IP first in card sub, and respects custom dept colors in auto edges', () => {
+    const snap = baseSnapshot({
+      artTimecode: [{ src: '10.0.0.20', tc: '01:00:00:00', fps: '25', age: 100 }],
+    });
+    const layout: ShowLayout = {
+      version: 1,
+      cards: {
+        '10.0.0.20': { x: 460, y: 180 },
+      },
+      zones: [],
+      racks: [
+        {
+          id: 'rk-sw',
+          name: 'FOH Rack',
+          x: 40,
+          y: 40,
+          size: 4,
+          units: [{ id: 'sw1', type: 'switch', name: 'GigaCore 26i', model: 'luminex-26i', ports: 26 }],
+        },
+      ],
+      cables: [],
+      labels: [],
+      colors: { timecode: '#EC4899' },
+    };
+
+    const cards = buildMapCards(snap, layout);
+    const nodeCard = cards.find((c) => c.id === '10.0.0.20');
+    expect(nodeCard?.sub).toBe('10.0.0.20 · Luminex');
+
+    const p1 = computeAnchoredCablePath('sw1', 1, '10.0.0.20', undefined, layout, cards, 0);
+    const p10 = computeAnchoredCablePath('sw1', 10, '10.0.0.20', undefined, layout, cards, 1);
+    const p20 = computeAnchoredCablePath('sw1', 20, '10.0.0.20', undefined, layout, cards, 2);
+    expect(p1).not.toBeNull();
+    expect(p10).not.toBeNull();
+    expect(p20).not.toBeNull();
+    expect(p1!.start.x).not.toBe(p10!.start.x);
+    expect(p1!.start.y).not.toBe(p20!.start.y);
+    expect(p1!.d).toContain(' L');
+    expect(p1!.mid.x).toBeGreaterThanOrEqual(40 + 368);
+
+    const edges = deriveAutoEdges(snap, cards, layout);
+    expect(edges.find((e) => e.id === 'auto-arttc-10.0.0.20')?.color).toBe('#EC4899');
+
+    // Vertical card-to-card routing (no right-side bulge loop) & parallel bus separation
+    const vLayout: ShowLayout = {
+      version: 1,
+      cards: {
+        '10.0.0.20': { x: 100, y: 40 },
+        'arttc:10.0.0.20': { x: 110, y: 260 },
+      },
+      zones: [],
+      racks: [],
+      cables: [],
+      labels: [],
+    };
+    const vPath = computeAnchoredCablePath('10.0.0.20', undefined, 'arttc:10.0.0.20', undefined, vLayout, cards, 0, {
+      slotIndex: 0,
+      slotCount: 1,
+    });
+    expect(vPath?.bulge).toBe(false);
+    expect(vPath?.start.y).toBe(40 + 104 + 22);
+    expect(vPath?.end.y).toBe(260);
   });
 });

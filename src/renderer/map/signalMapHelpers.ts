@@ -232,7 +232,7 @@ export function buildMapCards(snap: MonitorSnapshot, layout?: ShowLayout): MapCa
       id: d.ip,
       ip: d.ip,
       name: unifiedName,
-      sub: d.vendor && !d.isSelf ? `${d.vendor.slice(0, 26)} · ${d.ip}` : d.ip,
+      sub: d.vendor && !d.isSelf ? `${d.ip} · ${d.vendor.slice(0, 26)}` : d.ip,
       dept: d.department,
       kind: d.kind,
       statusSeverity,
@@ -299,7 +299,7 @@ export function buildMapCards(snap: MonitorSnapshot, layout?: ShowLayout): MapCa
       id: `arttc:${a.src}`,
       ip: a.src,
       name: 'Art-Net TC',
-      sub: sender ? `${sender.displayName} · ${a.src}` : a.src,
+      sub: sender ? `${a.src} · ${sender.displayName}` : a.src,
       dept: 'timecode',
       kind: 'iface',
       statusSeverity: active ? 'ok' : 'info',
@@ -421,7 +421,12 @@ export interface AutoSignalEdge {
   kind?: 'protocol' | 'snmp';
 }
 
-export function deriveAutoEdges(snap: MonitorSnapshot, cards: MapCardModel[]): AutoSignalEdge[] {
+export function deriveAutoEdges(
+  snap: MonitorSnapshot,
+  cards: MapCardModel[],
+  layout?: ShowLayout,
+): AutoSignalEdge[] {
+  const colors = layout ? resolveDeptColors(layout) : DEPT_COLORS;
   const cardIds = new Set(cards.map((c) => c.id));
   const edges: AutoSignalEdge[] = [];
 
@@ -435,7 +440,7 @@ export function deriveAutoEdges(snap: MonitorSnapshot, cards: MapCardModel[]): A
           id: `auto-art-${flow.src}-${node.ip}-${flow.universe}`,
           fromId: flow.src,
           toId: node.ip,
-          color: '#F59E0B',
+          color: colors.lighting,
           label: `Art-Net U${flow.universe}`,
           active: flow.active,
           kind: 'protocol',
@@ -452,7 +457,7 @@ export function deriveAutoEdges(snap: MonitorSnapshot, cards: MapCardModel[]): A
           id: `auto-ptp-${ptpLeader.src}-${d.ip}`,
           fromId: ptpLeader.src,
           toId: d.ip,
-          color: '#38BDF8',
+          color: colors.sound,
           label: 'Dante Clock',
           active: true,
           kind: 'protocol',
@@ -469,7 +474,7 @@ export function deriveAutoEdges(snap: MonitorSnapshot, cards: MapCardModel[]): A
           id: `auto-osc-${osc.src}-${osc.port}`,
           fromId: osc.src,
           toId: selfCard.id,
-          color: '#A78BFA',
+          color: colors.video,
           label: `OSC ${osc.port}`,
           active: osc.active,
           kind: 'protocol',
@@ -484,7 +489,7 @@ export function deriveAutoEdges(snap: MonitorSnapshot, cards: MapCardModel[]): A
         id: `auto-arttc-${a.src}`,
         fromId: a.src,
         toId: `arttc:${a.src}`,
-        color: '#34D399',
+        color: colors.timecode,
         label: `Art-Net TC · ${a.fps} fps`,
         active: a.age < 3000,
         kind: 'protocol',
@@ -572,13 +577,73 @@ export function getEndpointBounds(
   return null;
 }
 
+function findUnitContext(
+  id: string,
+  layout: ShowLayout,
+): { rack: RackLayout; unit: RackUnit; unitIdx: number } | null {
+  for (const r of layout.racks) {
+    const idx = r.units.findIndex((u) => u.id === id);
+    if (idx !== -1) return { rack: r, unit: r.units[idx], unitIdx: idx };
+  }
+  return null;
+}
+
+function roundedOrthogonalPath(pts: Array<[number, number]>, radius = 6): string {
+  const cleaned: Array<[number, number]> = [];
+  for (const [px, py] of pts) {
+    const x = Math.round(px);
+    const y = Math.round(py);
+    const prev = cleaned[cleaned.length - 1];
+    if (prev && prev[0] === x && prev[1] === y) continue;
+    if (cleaned.length >= 2) {
+      const a = cleaned[cleaned.length - 2];
+      const b = cleaned[cleaned.length - 1];
+      if ((a[0] === b[0] && b[0] === x) || (a[1] === b[1] && b[1] === y)) {
+        cleaned[cleaned.length - 1] = [x, y];
+        continue;
+      }
+    }
+    cleaned.push([x, y]);
+  }
+  if (cleaned.length < 2) return '';
+  if (cleaned.length === 2 || radius <= 0) {
+    return cleaned.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0]} ${p[1]}`).join(' ');
+  }
+
+  let d = `M${cleaned[0][0]} ${cleaned[0][1]}`;
+  for (let i = 1; i < cleaned.length - 1; i++) {
+    const prev = cleaned[i - 1];
+    const curr = cleaned[i];
+    const next = cleaned[i + 1];
+    const d1x = curr[0] - prev[0];
+    const d1y = curr[1] - prev[1];
+    const d2x = next[0] - curr[0];
+    const d2y = next[1] - curr[1];
+    const len1 = Math.hypot(d1x, d1y);
+    const len2 = Math.hypot(d2x, d2y);
+    const r = Math.min(radius, len1 / 2, len2 / 2);
+    if (r < 1.5) {
+      d += ` L${curr[0]} ${curr[1]}`;
+      continue;
+    }
+    const inX = Math.round(curr[0] - (d1x / len1) * r);
+    const inY = Math.round(curr[1] - (d1y / len1) * r);
+    const outX = Math.round(curr[0] + (d2x / len2) * r);
+    const outY = Math.round(curr[1] + (d2y / len2) * r);
+    d += ` L${inX} ${inY} Q${curr[0]} ${curr[1]} ${outX} ${outY}`;
+  }
+  const last = cleaned[cleaned.length - 1];
+  d += ` L${last[0]} ${last[1]}`;
+  return d;
+}
+
 export function getEndpointAnchor(
   id: string,
   portNum: number | undefined,
   otherCenter: { x: number; y: number } | null,
   layout: ShowLayout,
   cards: MapCardModel[],
-): { x: number; y: number; side: 'left' | 'right' } | null {
+): { x: number; y: number; side: 'left' | 'right'; isPort?: boolean } | null {
   const bounds = getEndpointBounds(id, layout, cards);
   if (!bounds) return null;
 
@@ -586,16 +651,65 @@ export function getEndpointAnchor(
   const cy = bounds.y + bounds.h / 2;
   const goRight = otherCenter ? otherCenter.x >= cx : true;
 
-  // If referencing a specific switch port inside a rack unit, offset X slightly along the port strip
+  // Match exact RackFaceplate port coordinates:
+  // .rack-unit starts at r.x + 39 (w=320); left ear (13px+1px) + inner pad (8px) => portsX = bounds.x + 22 (inner width = 276)
   if (portNum !== undefined) {
-    for (const r of layout.racks) {
-      const unit = r.units.find((u) => u.id === id);
-      if (unit) {
-        const total = Math.max(1, unit.ports || 16);
-        const frac = Math.min(1, Math.max(0, (portNum - 0.5) / total));
-        const px = bounds.x + 12 + frac * Math.max(40, bounds.w - 24);
-        return { x: px, y: bounds.y + bounds.h - 8, side: goRight ? 'right' : 'left' };
+    const ctx = findUnitContext(id, layout);
+    if (ctx) {
+      const { unit } = ctx;
+      const modelDef = unit.model ? SWITCH_MODELS.find((m) => m.id === unit.model) : undefined;
+      const total = Math.max(1, unit.ports || modelDef?.ports || 16);
+      const portsX = bounds.x + 22;
+      const innerW = bounds.w - 44; // 320 - 44 = 276px
+
+      if (unit.type !== 'switch') {
+        const idx = Math.max(0, Math.min(11, portNum - 1));
+        return {
+          x: Math.round(portsX + idx * 15 + 5),
+          y: Math.round(bounds.y + 33),
+          side: goRight ? 'right' : 'left',
+          isPort: true,
+        };
       }
+
+      const sfpCount = modelDef?.sfpCount || 0;
+      const copperCount = Math.max(0, total - sfpCount);
+
+      if (sfpCount > 0 && portNum > copperCount) {
+        const sfpIdx = Math.max(0, Math.min(sfpCount - 1, portNum - copperCount - 1));
+        const sfpBlockW = sfpCount * 15 + Math.max(0, sfpCount - 1) * 3;
+        const sfpStartX = portsX + innerW - sfpBlockW;
+        return {
+          x: Math.round(sfpStartX + sfpIdx * 18 + 7.5),
+          y: Math.round(bounds.y + 33),
+          side: goRight ? 'right' : 'left',
+          isPort: true,
+        };
+      }
+
+      const shownCopper = Math.min(copperCount, 48);
+      const clamped = Math.max(0, Math.min(Math.max(1, shownCopper) - 1, portNum - 1));
+      if (shownCopper > 12) {
+        const cols = Math.ceil(shownCopper / 2);
+        const col = clamped % cols;
+        const row = Math.floor(clamped / cols);
+        const sfpReserve = sfpCount > 0 ? sfpCount * 15 + Math.max(0, sfpCount - 1) * 3 + 18 : 0;
+        const copperW = Math.max(80, innerW - sfpReserve);
+        const cellW = Math.max(8, (copperW - Math.max(0, cols - 1) * 2) / cols);
+        return {
+          x: Math.round(portsX + col * (cellW + 2) + cellW / 2),
+          y: Math.round(bounds.y + (row === 0 ? 27 : 39)),
+          side: goRight ? 'right' : 'left',
+          isPort: true,
+        };
+      }
+
+      return {
+        x: Math.round(portsX + clamped * 18 + 7.5),
+        y: Math.round(bounds.y + 33),
+        side: goRight ? 'right' : 'left',
+        isPort: true,
+      };
     }
   }
 
@@ -603,6 +717,209 @@ export function getEndpointAnchor(
     x: goRight ? bounds.x + bounds.w : bounds.x,
     y: cy,
     side: goRight ? 'right' : 'left',
+  };
+}
+
+export interface BusSlotOption {
+  slotIndex: number;
+  slotCount: number;
+}
+
+/**
+ * Computes a clean orthogonal / stepped schematic SVG path using exact port coordinates,
+ * 4-side card entry (top/bottom/left/right), and anti-crossing monotone bus fan-out.
+ */
+export function computeAnchoredCablePath(
+  fromId: string,
+  fromPort: number | undefined,
+  toId: string,
+  toPort: number | undefined,
+  layout: ShowLayout,
+  cards: MapCardModel[],
+  offsetIndex = 0,
+  busSlot?: BusSlotOption,
+): CablePathResult | null {
+  const bFrom = getEndpointBounds(fromId, layout, cards);
+  const bTo = getEndpointBounds(toId, layout, cards);
+  if (!bFrom || !bTo) return null;
+
+  const centerFrom = { x: bFrom.x + bFrom.w / 2, y: bFrom.y + bFrom.h / 2 };
+  const centerTo = { x: bTo.x + bTo.w / 2, y: bTo.y + bTo.h / 2 };
+  const start = getEndpointAnchor(fromId, fromPort, centerTo, layout, cards);
+  const end = getEndpointAnchor(toId, toPort, centerFrom, layout, cards);
+  if (!start || !end) return null;
+
+  const slot = busSlot?.slotIndex ?? offsetIndex;
+  const count = Math.max(1, busSlot?.slotCount ?? 1);
+  const centeredSpread = busSlot
+    ? (slot - (count - 1) / 2) * 9
+    : offsetIndex === 0
+      ? 0
+      : (offsetIndex % 2 === 1 ? 1 : -1) * Math.ceil(offsetIndex / 2) * 9;
+  const fromUnitCtx = findUnitContext(fromId, layout);
+  const toUnitCtx = findUnitContext(toId, layout);
+
+  // Port-anchored cables: drop straight into open canvas below/above single/edge unit, or fan out cleanly beside rack
+  if (start.isPort || end.isPort) {
+    // Same-rack port-to-port or unit-to-unit -> clean right C-channel
+    if (fromUnitCtx && toUnitCtx && fromUnitCtx.rack.id === toUnitCtx.rack.id) {
+      const rr = rackRect(fromUnitCtx.rack);
+      const busY1 = Math.round(bFrom.y + bFrom.h + 1 + (slot % 4) * 2);
+      const busY2 = Math.round(bTo.y + bTo.h + 1 + (slot % 4) * 2);
+      const railX = Math.round(rr.x + rr.w + 22 + slot * 10);
+      const pts: Array<[number, number]> = [
+        [start.x, start.y],
+        ...(start.isPort ? ([[start.x, busY1]] as Array<[number, number]>) : []),
+        [railX, start.isPort ? busY1 : start.y],
+        [railX, end.isPort ? busY2 : end.y],
+        ...(end.isPort ? ([[end.x, busY2]] as Array<[number, number]>) : []),
+        [end.x, end.y],
+      ];
+      return {
+        d: roundedOrthogonalPath(pts, 5),
+        mid: { x: railX, y: Math.round((start.y + end.y) / 2) },
+        start: { x: start.x, y: start.y },
+        end: { x: end.x, y: end.y },
+        bulge: true,
+      };
+    }
+
+    const portIsFrom = Boolean(start.isPort && fromUnitCtx && !end.isPort);
+    const portCtx = portIsFrom ? fromUnitCtx! : toUnitCtx!;
+    const portPt = portIsFrom ? start : end;
+    const portUnitBox = portIsFrom ? bFrom : bTo;
+    const cardBox = portIsFrom ? bTo : bFrom;
+    const rr = rackRect(portCtx.rack);
+    const cardCenter = { x: cardBox.x + cardBox.w / 2, y: cardBox.y + cardBox.h / 2 };
+
+    const isBottomUnit = portCtx.unitIdx >= portCtx.rack.units.length - 1;
+    const horizOverlap = cardBox.x + cardBox.w > rr.x - 40 && cardBox.x < rr.x + rr.w + 40;
+
+    // Directly below bottom/only unit in rack -> clean 2-bend Z straight down into TOP of card
+    if (isBottomUnit && cardBox.y >= rr.y + rr.h + 18 && horizOverlap) {
+      const topX = Math.round(cardCenter.x + centeredSpread);
+      const topY = cardBox.y;
+      const midY = Math.round((portPt.y + topY) / 2 + centeredSpread * 0.6);
+      const pts: Array<[number, number]> = portIsFrom
+        ? [
+            [portPt.x, portPt.y],
+            [portPt.x, midY],
+            [topX, midY],
+            [topX, topY],
+          ]
+        : [
+            [topX, topY],
+            [topX, midY],
+            [portPt.x, midY],
+            [portPt.x, portPt.y],
+          ];
+      return {
+        d: roundedOrthogonalPath(pts, 6),
+        mid: { x: Math.round((portPt.x + topX) / 2), y: midY },
+        start: pts[0] ? { x: pts[0][0], y: pts[0][1] } : portPt,
+        end: pts[pts.length - 1]
+          ? { x: pts[pts.length - 1][0], y: pts[pts.length - 1][1] }
+          : { x: topX, y: topY },
+        bulge: false,
+      };
+    }
+
+    // Left / right side fan-out beside rack with non-crossing ordered lanes
+    const exitRight = cardCenter.x >= rr.x + rr.w / 2;
+    const cardSideX = exitRight ? cardBox.x : cardBox.x + cardBox.w;
+    const cardSideY = Math.round(cardCenter.y);
+    const grooveY = Math.round(portUnitBox.y + portUnitBox.h + 1 + slot * 2.5);
+    const rackClearX = exitRight ? rr.x + rr.w + 18 : rr.x - 18;
+    const availableGap = exitRight ? Math.max(0, cardSideX - rackClearX) : Math.max(0, rackClearX - cardSideX);
+    const stepOut = availableGap > 48
+      ? Math.min(availableGap - 18, 12 + slot * 10)
+      : slot * 10;
+    const trunkX = Math.round(exitRight ? rackClearX + stepOut : rackClearX - stepOut);
+
+    const pts: Array<[number, number]> = portIsFrom
+      ? [
+          [portPt.x, portPt.y],
+          [portPt.x, grooveY],
+          [trunkX, grooveY],
+          [trunkX, cardSideY],
+          [cardSideX, cardSideY],
+        ]
+      : [
+          [cardSideX, cardSideY],
+          [trunkX, cardSideY],
+          [trunkX, grooveY],
+          [portPt.x, grooveY],
+          [portPt.x, portPt.y],
+        ];
+    return {
+      d: roundedOrthogonalPath(pts, 6),
+      mid: { x: trunkX, y: Math.round((grooveY + cardSideY) / 2) },
+      start: { x: pts[0][0], y: pts[0][1] },
+      end: { x: pts[pts.length - 1][0], y: pts[pts.length - 1][1] },
+      bulge: false,
+    };
+  }
+
+  // Non-port endpoints (Card <-> Card or Whole Unit <-> Card)
+  const horizSeparated = bTo.x >= bFrom.x + bFrom.w + 24 || bFrom.x >= bTo.x + bTo.w + 24;
+  if (horizSeparated) {
+    const x0 = bTo.x >= bFrom.x + bFrom.w + 24 ? bFrom.x + bFrom.w : bFrom.x;
+    const y0 = Math.round(bFrom.y + bFrom.h / 2 + centeredSpread * 0.45);
+    const x3 = bTo.x >= bFrom.x + bFrom.w + 24 ? bTo.x : bTo.x + bTo.w;
+    const y3 = Math.round(bTo.y + bTo.h / 2 + centeredSpread * 0.45);
+    const midX = Math.round((x0 + x3) / 2 + centeredSpread);
+    return {
+      d: roundedOrthogonalPath([
+        [x0, y0],
+        [midX, y0],
+        [midX, y3],
+        [x3, y3],
+      ]),
+      mid: { x: midX, y: Math.round((y0 + y3) / 2) },
+      start: { x: x0, y: y0 },
+      end: { x: x3, y: y3 },
+      bulge: false,
+    };
+  }
+
+  const vertSeparated = bTo.y >= bFrom.y + bFrom.h + 24 || bFrom.y >= bTo.y + bTo.h + 24;
+  if (vertSeparated) {
+    const goDown = bTo.y >= bFrom.y + bFrom.h + 24;
+    const x0 = Math.round(bFrom.x + bFrom.w / 2 + centeredSpread * 0.6);
+    const y0 = goDown ? bFrom.y + bFrom.h : bFrom.y;
+    const x3 = Math.round(bTo.x + bTo.w / 2 + centeredSpread * 0.6);
+    const y3 = goDown ? bTo.y : bTo.y + bTo.h;
+    const midY = Math.round((y0 + y3) / 2 + centeredSpread);
+    return {
+      d: roundedOrthogonalPath([
+        [x0, y0],
+        [x0, midY],
+        [x3, midY],
+        [x3, y3],
+      ]),
+      mid: { x: Math.round((x0 + x3) / 2), y: midY },
+      start: { x: x0, y: y0 },
+      end: { x: x3, y: y3 },
+      bulge: false,
+    };
+  }
+
+  const x0 = bFrom.x + bFrom.w;
+  const y0 = Math.round(bFrom.y + bFrom.h / 2);
+  const x3 = bTo.x + bTo.w;
+  const y3 = Math.round(bTo.y + bTo.h / 2);
+  const trunkX = Math.round(Math.max(x0, x3) + 42 + slot * 10);
+  return {
+    d: roundedOrthogonalPath([
+      [x0, y0],
+      [trunkX, y0],
+      [trunkX, y3],
+      [x3, y3],
+    ]),
+    mid: { x: trunkX, y: Math.round((y0 + y3) / 2) },
+    start: { x: x0, y: y0 },
+    end: { x: x3, y: y3 },
+    bulge: true,
   };
 }
 

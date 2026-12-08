@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import type { Department } from '../../shared/types';
 import { DEPT_COLORS, SWATCH_COLORS } from './signalMapHelpers';
 
@@ -25,6 +25,19 @@ export const SignalColorsModal: React.FC<SignalColorsModalProps> = ({
   onReset,
   onClose,
 }) => {
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   return (

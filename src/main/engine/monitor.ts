@@ -428,9 +428,16 @@ export class NetworkMonitor extends EventEmitter {
     this.allInterfaces = interfaces;
     this.refreshLocalIdentities(interfaces);
 
+    const sepIdx = ifaceName.indexOf('|');
+    const keyName = sepIdx >= 0 ? ifaceName.slice(0, sepIdx) : ifaceName;
+    const keyAddr = sepIdx >= 0 ? ifaceName.slice(sepIdx + 1) : '';
     const selected =
-      interfaces.find((i) => i.name === ifaceName && !i.isLinkLocal) ||
-      interfaces.find((i) => i.name === ifaceName) ||
+      (keyAddr
+        ? interfaces.find((i) => i.name === keyName && i.address === keyAddr) ||
+          interfaces.find((i) => i.address === keyAddr)
+        : undefined) ||
+      interfaces.find((i) => i.name === keyName && !i.isLinkLocal) ||
+      interfaces.find((i) => i.name === keyName) ||
       interfaces[0];
 
     if (!selected) {

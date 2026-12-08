@@ -1,5 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { Clock, Copy, Download, RotateCcw, Search, Settings, Trash2, X } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Copy,
+  Crosshair,
+  Download,
+  RotateCcw,
+  Search,
+  Settings,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { classifyProtocolListener } from '../../shared/alerts';
 import type {
   DiagnosticFinding,
   DmxSubscription,
@@ -25,7 +38,9 @@ interface MapSidePanelProps {
   mergedAlerts: DiagnosticFinding[];
   dismissedAlerts?: DiagnosticFinding[];
   onDismissAlert?: (id: string) => void;
+  onRestoreAlert?: (id: string) => void;
   onRestoreAlerts?: () => void;
+  onFocusIp?: (ip: string) => void;
   filteredEvents: EngineEvent[];
   sideTab: SideTab;
   onChangeSideTab: (tab: SideTab) => void;
@@ -39,8 +54,8 @@ interface MapSidePanelProps {
   onUpdateSidePref: <K extends keyof SidePrefs>(key: K, val: SidePrefs[K]) => void;
   onInspectDmx: (sub: DmxSubscription) => void;
   onOpenTimecode?: () => void;
-  onCopyLog: () => void;
-  onExportLog: (format: 'txt' | 'csv') => void;
+  onCopyLog: (events?: EngineEvent[]) => void;
+  onExportLog: (format: 'txt' | 'csv', events?: EngineEvent[]) => void;
   onClearLog: () => void;
 }
 
@@ -49,7 +64,9 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
   mergedAlerts,
   dismissedAlerts = [],
   onDismissAlert,
+  onRestoreAlert,
   onRestoreAlerts,
+  onFocusIp,
   filteredEvents,
   sideTab,
   onChangeSideTab,
@@ -68,6 +85,7 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
   onClearLog,
 }) => {
   const [confirmClear, setConfirmClear] = useState(false);
+  const [dismissedOpen, setDismissedOpen] = useState(false);
 
   useEffect(() => {
     if (!confirmClear) return undefined;
@@ -198,6 +216,22 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
                     )}
                   </div>
                   <div style={{ color: 'var(--text-muted)' }}>{f.summary}</div>
+                  {f.affectedIps && f.affectedIps.length > 0 && onFocusIp && (
+                    <div className="finding-affected-row" style={{ marginTop: 6 }}>
+                      {f.affectedIps.filter(Boolean).map((ip) => (
+                        <button
+                          key={ip}
+                          type="button"
+                          className="affected-ip-chip"
+                          onClick={() => onFocusIp(ip)}
+                          title={`Zoom Signal Map to ${ip}`}
+                        >
+                          <Crosshair size={10} />
+                          <span className="mono">{ip}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {sidePrefs.expandAlerts && f.remediation.length > 0 && (
                     <ul style={{ margin: '6px 0 0 16px', padding: 0, color: 'var(--text-muted)' }}>
                       {f.remediation.map((step, i) => (
@@ -208,16 +242,51 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
                 </div>
               ))
             )}
-            {dismissedAlerts.length > 0 && onRestoreAlerts && (
-              <div className="dismissed-bar">
-                <span>{dismissedAlerts.length} dismissed</span>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-ghost"
-                  onClick={onRestoreAlerts}
-                >
-                  <RotateCcw size={11} /> Restore all
-                </button>
+            {dismissedAlerts.length > 0 && (
+              <div className="dismissed-drawer is-compact">
+                <div className="dismissed-drawer-head">
+                  <button
+                    type="button"
+                    className="finding-toggle"
+                    aria-expanded={dismissedOpen}
+                    onClick={() => setDismissedOpen((v) => !v)}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      {dismissedOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      <span>{dismissedAlerts.length} dismissed</span>
+                    </span>
+                  </button>
+                  {onRestoreAlerts && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      onClick={onRestoreAlerts}
+                    >
+                      <RotateCcw size={11} /> Restore all
+                    </button>
+                  )}
+                </div>
+                {dismissedOpen && (
+                  <div className="dismissed-drawer-list">
+                    {dismissedAlerts.map((d) => (
+                      <div key={d.id} className="dismissed-item">
+                        <div style={{ minWidth: 0, fontSize: 11.5 }}>
+                          <div style={{ fontWeight: 600 }}>{d.title}</div>
+                        </div>
+                        {onRestoreAlert && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={() => onRestoreAlert(d.id)}
+                            title={`Restore "${d.title}"`}
+                          >
+                            <RotateCcw size={11} />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -228,31 +297,12 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
             {snapshot.protocols
               .filter((pr) => sidePrefs.trafficQuiet || pr.total > 0 || pr.errors.length > 0)
               .map((pr) => {
-                const isLive = pr.age !== null && pr.age < 3000;
-                const hasErr = pr.errors.length > 0 && !pr.listening;
+                const c = classifyProtocolListener(pr);
                 return (
                   <div key={pr.key} className="traffic-row">
                     <div className="traffic-row-top">
                       <strong style={{ fontSize: 13 }}>{pr.key}</strong>
-                      <span
-                        className={`badge ${
-                          hasErr
-                            ? 'badge-problem'
-                            : isLive
-                              ? 'badge-ok'
-                              : pr.total > 0
-                                ? 'badge-warn'
-                                : 'badge-neutral'
-                        }`}
-                      >
-                        {hasErr
-                          ? 'Error'
-                          : isLive
-                            ? `${pr.rate}/s`
-                            : pr.total > 0
-                              ? 'Quiet'
-                              : 'Idle'}
-                      </span>
+                      <span className={`badge ${c.badgeClass}`}>{c.compactLabel}</span>
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>{pr.where}</div>
                     {pr.errors.length > 0 && (
@@ -476,7 +526,7 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
                 <Search size={12} color="var(--text-dim)" />
                 <input
                   type="text"
-                  className="input log-search-input"
+                  className="input-bare log-search-input"
                   placeholder="Filter events or IP..."
                   value={logQuery}
                   onChange={(e) => onChangeLogQuery(e.target.value)}
@@ -496,27 +546,27 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
-                disabled={snapshot.events.length === 0}
-                onClick={onCopyLog}
-                title="Copy event log to clipboard"
+                disabled={filteredEvents.length === 0}
+                onClick={() => onCopyLog(filteredEvents)}
+                title="Copy matching events to clipboard"
               >
                 <Copy size={12} />
               </button>
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
-                disabled={snapshot.events.length === 0}
-                onClick={() => onExportLog('txt')}
-                title="Save event log as TXT"
+                disabled={filteredEvents.length === 0}
+                onClick={() => onExportLog('txt', filteredEvents)}
+                title="Save matching events as TXT"
               >
                 <Download size={12} /> TXT
               </button>
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
-                disabled={snapshot.events.length === 0}
-                onClick={() => onExportLog('csv')}
-                title="Save event log as CSV"
+                disabled={filteredEvents.length === 0}
+                onClick={() => onExportLog('csv', filteredEvents)}
+                title="Save matching events as CSV"
               >
                 <Download size={12} /> CSV
               </button>
@@ -543,14 +593,21 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
               {filteredEvents.length === 0 ? (
                 <li style={{ color: 'var(--text-dim)', fontSize: 12 }}>No matching events yet.</li>
               ) : (
-                filteredEvents.slice(0, 150).map((ev) => (
-                  <li key={ev.id} className={`event-item sev-${ev.severity}`}>
-                    <span className="event-time">
-                      {new Date(ev.timestamp).toLocaleTimeString()}
-                    </span>
-                    <span>{ev.message}</span>
-                  </li>
-                ))
+                <>
+                  {filteredEvents.slice(0, 150).map((ev) => (
+                    <li key={ev.id} className={`event-item sev-${ev.severity}`}>
+                      <span className="event-time">
+                        {new Date(ev.timestamp).toLocaleTimeString()}
+                      </span>
+                      <span>{ev.message}</span>
+                    </li>
+                  ))}
+                  {filteredEvents.length > 150 && (
+                    <li className="event-trunc-note">
+                      Showing newest 150 of {filteredEvents.length} matching events (Export saves all)
+                    </li>
+                  )}
+                </>
               )}
             </ul>
           </div>

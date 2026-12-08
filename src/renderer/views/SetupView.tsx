@@ -62,9 +62,16 @@ export const SetupView: React.FC<SetupViewProps> = ({
     });
   };
 
+  const sepIdx = selectedName.indexOf('|');
+  const keyName = sepIdx >= 0 ? selectedName.slice(0, sepIdx) : selectedName;
+  const keyAddr = sepIdx >= 0 ? selectedName.slice(sepIdx + 1) : '';
   const activeNic =
-    interfaces.find((i) => i.name === selectedName && !i.isLinkLocal) ||
-    interfaces.find((i) => i.name === selectedName) ||
+    (keyAddr
+      ? interfaces.find((i) => i.name === keyName && i.address === keyAddr) ||
+        interfaces.find((i) => i.address === keyAddr)
+      : undefined) ||
+    interfaces.find((i) => i.name === keyName && !i.isLinkLocal) ||
+    interfaces.find((i) => i.name === keyName) ||
     null;
 
   return (
@@ -77,7 +84,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
       <div className="setup-bento">
         <div>
           <div className="section-head">
-            <h2 style={{ margin: 0 }}>1. Select Show Network Adapter</h2>
+            <h2 style={{ margin: 0 }}>Network Interfaces</h2>
             <button type="button" className="btn btn-sm" onClick={onRefresh} disabled={refreshing}>
               <RefreshCw size={13} className={refreshing ? 'spin' : ''} />
               Refresh Adapters
@@ -87,8 +94,9 @@ export const SetupView: React.FC<SetupViewProps> = ({
           {interfaces.length === 0 ? (
             <div className="panel-card">
               <p style={{ margin: 0, color: 'var(--text-muted)' }}>
-                No active IPv4 adapters detected. Connect an Ethernet cable or join a network, then
-                click Refresh Adapters.
+                {refreshing
+                  ? 'Scanning network adapters…'
+                  : 'No active IPv4 adapters detected. Connect an Ethernet cable or join a network, then click Refresh Adapters.'}
               </p>
             </div>
           ) : (
@@ -103,7 +111,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
                     role="radio"
                     aria-checked={selected}
                     className={`nic-card ${selected ? 'selected' : ''}`}
-                    onClick={() => onSelectName(nic.name)}
+                    onClick={() => onSelectName(`${nic.name}|${nic.address}`)}
                   >
                     <div className="nic-card-top">
                       <div className="nic-title">
@@ -122,7 +130,12 @@ export const SetupView: React.FC<SetupViewProps> = ({
 
                       <div style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
                         {nic.isLinkLocal && (
-                          <span className="badge badge-problem">Link-Local</span>
+                          <span
+                            className="badge badge-warn"
+                            title="Link-local 169.254.x.x address (normal for DHCP-less Dante; verify router/static IP for sACN or Art-Net)"
+                          >
+                            Link-Local
+                          </span>
                         )}
                         {nic.isWifi && <span className="badge badge-warn">Wi-Fi</span>}
                         {nic.isVirtual && <span className="badge badge-neutral">Virtual</span>}
@@ -248,7 +261,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
                 <div style={{ display: 'flex', gap: 8 }}>
                   <select
                     className="select"
-                    style={{ flex: 1 }}
+                    style={{ flex: 1, minWidth: 0 }}
                     value={selectedLtcDevice}
                     onChange={(e) => onChangeLtc(e.target.value, selectedLtcChannel)}
                   >

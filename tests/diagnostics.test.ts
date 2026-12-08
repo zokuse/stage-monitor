@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { evaluateDiagnostics } from '../src/main/engine/diagnostics';
+import { classifyProtocolListener } from '../src/shared/alerts';
 import type {
   DiscoveredDevice,
   NetworkInterfaceInfo,
@@ -314,5 +315,26 @@ describe('evaluateDiagnostics', () => {
     expect(res.findings.some((f) => f.id.startsWith('device-offline-'))).toBe(false);
     expect(res.findings.some((f) => f.id.startsWith('switch-unreachable-'))).toBe(false);
     expect(res.findings.some((f) => f.id.startsWith('lighting-sacn-stopped-'))).toBe(false);
+  });
+
+  it('classifies protocol listener states consistently across views', () => {
+    const base = {
+      key: 'OSC',
+      where: 'UDP 8000',
+      dept: 'video' as const,
+      listening: true,
+      errors: [] as string[],
+      rate: 0,
+      total: 0,
+      age: null as number | null,
+      sources: [] as string[],
+      ops: {},
+    };
+
+    expect(classifyProtocolListener({ ...base, rate: 12, total: 20, age: 100 }).badgeClass).toBe('badge-ok');
+    expect(classifyProtocolListener({ ...base, total: 5, age: 5000 }).badgeClass).toBe('badge-info');
+    expect(classifyProtocolListener(base).badgeClass).toBe('badge-neutral');
+    expect(classifyProtocolListener({ ...base, listening: false, errors: ['EADDRINUSE busy'] }).badgeClass).toBe('badge-warn');
+    expect(classifyProtocolListener({ ...base, listening: false, errors: ['EACCES permission denied'] }).badgeClass).toBe('badge-problem');
   });
 });

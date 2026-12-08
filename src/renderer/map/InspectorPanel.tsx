@@ -1,5 +1,16 @@
 import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, ExternalLink, EyeOff, Pin, PinOff, Trash2, Zap } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowLeftRight,
+  ArrowUp,
+  ExternalLink,
+  EyeOff,
+  Pin,
+  PinOff,
+  RotateCcw,
+  Trash2,
+  Zap,
+} from 'lucide-react';
 import type {
   CableSignal,
   MapLabel,
@@ -59,10 +70,12 @@ const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
 }) => {
   const [ipDraft, setIpDraft] = useState(linkedIp);
   const [commDraft, setCommDraft] = useState(community);
+  const [ipError, setIpError] = useState<string | null>(null);
 
   const commitIp = () => {
     const trimmed = ipDraft.trim();
     if (!trimmed) {
+      setIpError(null);
       if (linkedIp) onCommitIp(undefined);
       return;
     }
@@ -71,9 +84,11 @@ const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
       parts.length === 4 &&
       parts.every((p) => /^\d+$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
     if (!valid) {
+      setIpError('Invalid IPv4 address');
       setIpDraft(linkedIp);
       return;
     }
+    setIpError(null);
     if (trimmed !== linkedIp) {
       onCommitIp(trimmed);
     }
@@ -87,41 +102,54 @@ const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
 
   return (
     <>
-      <input
-        type="text"
-        className="input mono"
-        placeholder="Or enter Device IP manually..."
-        value={ipDraft}
-        onChange={(e) => setIpDraft(e.target.value)}
-        onBlur={commitIp}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            commitIp();
-            e.currentTarget.blur();
-          } else if (e.key === 'Escape') {
-            setIpDraft(linkedIp);
-            e.currentTarget.blur();
-          }
-        }}
-      />
-      {isSnmpSwitch && (
+      <label className="field" style={{ gap: 3 }}>
+        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Device IP Address</span>
         <input
           type="text"
           className="input mono"
-          placeholder="public"
-          value={commDraft}
-          onChange={(e) => setCommDraft(e.target.value)}
-          onBlur={commitComm}
+          placeholder="Or enter Device IP manually..."
+          value={ipDraft}
+          onChange={(e) => {
+            setIpError(null);
+            setIpDraft(e.target.value);
+          }}
+          onBlur={commitIp}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
-              commitComm();
+              commitIp();
               e.currentTarget.blur();
             } else if (e.key === 'Escape') {
-              setCommDraft(community);
+              e.preventDefault();
+              setIpError(null);
+              setIpDraft(linkedIp);
               e.currentTarget.blur();
             }
           }}
         />
+      </label>
+      {ipError && <div style={{ fontSize: 11, color: '#fca5a5' }}>{ipError}</div>}
+      {isSnmpSwitch && (
+        <label className="field" style={{ gap: 3 }}>
+          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>SNMP Community</span>
+          <input
+            type="text"
+            className="input mono"
+            placeholder="public"
+            value={commDraft}
+            onChange={(e) => setCommDraft(e.target.value)}
+            onBlur={commitComm}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                commitComm();
+                e.currentTarget.blur();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setCommDraft(community);
+                e.currentTarget.blur();
+              }
+            }}
+          />
+        </label>
       )}
     </>
   );
@@ -276,7 +304,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <button
                   key={col}
                   type="button"
-                  className="swatch-btn"
+                  className={`swatch-btn ${(cl.color || '').toLowerCase() === col.toLowerCase() ? 'active' : ''}`}
                   style={{ background: col }}
                   onClick={() =>
                     onCommitLayout({
@@ -286,6 +314,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   }
                 />
               ))}
+              {cl.color && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  style={{ padding: '2px 5px', fontSize: 10.5 }}
+                  title="Reset to department color"
+                  onClick={() => {
+                    const { color: _c, ...rest } = cl;
+                    onCommitLayout({
+                      ...layout,
+                      cards: { ...layout.cards, [card.id]: rest },
+                    });
+                  }}
+                >
+                  <RotateCcw size={11} />
+                </button>
+              )}
               <input
                 type="color"
                 value={cl.color || '#38BDF8'}
@@ -336,7 +381,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <button
                 key={col}
                 type="button"
-                className="swatch-btn"
+                className={`swatch-btn ${z.color.toLowerCase() === col.toLowerCase() ? 'active' : ''}`}
                 style={{ background: col }}
                 onClick={() =>
                   onCommitLayout({
@@ -638,6 +683,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       {dev ? `${dev.displayName} (${dev.ip})` : mac}
                     </li>
                   ))}
+                  {connectedDevs.length > 5 && (
+                    <li style={{ fontSize: 11, color: 'var(--text-dim)', listStyle: 'none' }}>
+                      +{connectedDevs.length - 5} more MAC(s)
+                    </li>
+                  )}
                 </ul>
               </div>
             )}
@@ -660,10 +710,67 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     const c = layout.cables.find((x) => x.id === selection.id);
     if (!c) return null;
     const sigDef = CABLE_SIGNALS.find((s) => s.id === c.signal);
+    const resolveName = (id: string) => {
+      const card = cards.find((item) => item.id === id);
+      if (card) return card.name;
+      for (const r of layout.racks) {
+        if (r.id === id) return r.name;
+        const unit = r.units.find((item) => item.id === id);
+        if (unit) return `${unit.name} (${r.name})`;
+      }
+      return id;
+    };
+    const fromName = resolveName(c.fromId);
+    const toName = resolveName(c.toId);
+    const updateCable = (patch: Partial<typeof c>, rec = true) =>
+      onCommitLayout(
+        {
+          ...layout,
+          cables: layout.cables.map((item) => (item.id === c.id ? { ...item, ...patch } : item)),
+        },
+        rec,
+      );
+
     return (
       <div className="inspector-popover" onMouseDown={(e) => e.stopPropagation()}>
         {renderHeader(`Cable (${c.signal})`, true)}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className="cable-endpoints-box">
+            <div style={{ minWidth: 0 }}>
+              <div className="cable-ep-row">
+                <span className="cable-ep-tag">FROM</span>
+                <span className="cable-ep-name" title={fromName}>
+                  {fromName}
+                  {c.fromPort !== undefined ? ` · P${c.fromPort}` : ''}
+                </span>
+              </div>
+              <div className="cable-ep-row">
+                <span className="cable-ep-tag">TO</span>
+                <span className="cable-ep-name" title={toName}>
+                  {toName}
+                  {c.toPort !== undefined ? ` · P${c.toPort}` : ''}
+                </span>
+              </div>
+            </div>
+            {editing && (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                title="Swap From / To direction"
+                onClick={() =>
+                  updateCable({
+                    fromId: c.toId,
+                    fromPort: c.toPort,
+                    toId: c.fromId,
+                    toPort: c.fromPort,
+                  })
+                }
+              >
+                <ArrowLeftRight size={12} />
+              </button>
+            )}
+          </div>
+
           {editing ? (
             <>
               <input
@@ -671,38 +778,65 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 className="input"
                 placeholder="Cable label (e.g. FOH Fiber A)"
                 value={c.label || ''}
-                onChange={(e) =>
-                  onCommitLayout(
-                    {
-                      ...layout,
-                      cables: layout.cables.map((item) =>
-                        item.id === c.id ? { ...item, label: e.target.value } : item,
-                      ),
-                    },
-                    false,
-                  )
-                }
+                onChange={(e) => updateCable({ label: e.target.value }, false)}
               />
-              <select
-                className="select"
-                value={c.signal}
-                onChange={(e) => {
-                  const sig = e.target.value as CableSignal;
-                  const def = CABLE_SIGNALS.find((s) => s.id === sig);
-                  onCommitLayout({
-                    ...layout,
-                    cables: layout.cables.map((item) =>
-                      item.id === c.id ? { ...item, signal: sig, color: def?.color || item.color } : item,
-                    ),
-                  });
-                }}
-              >
-                {CABLE_SIGNALS.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.label}
-                  </option>
-                ))}
-              </select>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <select
+                  className="select"
+                  style={{ flex: 1 }}
+                  value={c.signal}
+                  onChange={(e) => {
+                    const sig = e.target.value as CableSignal;
+                    const def = CABLE_SIGNALS.find((s) => s.id === sig);
+                    updateCable({ signal: sig, color: def?.color || c.color });
+                  }}
+                >
+                  {CABLE_SIGNALS.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="color"
+                  value={c.color}
+                  title="Cable colour override"
+                  onChange={(e) => updateCable({ color: e.target.value })}
+                  style={{ width: 26, height: 26, border: 'none', background: 'none', padding: 0, cursor: 'pointer' }}
+                />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                <label className="field" style={{ gap: 2 }}>
+                  <span style={{ fontSize: 10.5, color: 'var(--text-dim)' }}>From Port</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={64}
+                    className="input mono"
+                    placeholder="—"
+                    value={c.fromPort ?? ''}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      updateCable({ fromPort: e.target.value && Number.isFinite(v) && v > 0 ? v : undefined });
+                    }}
+                  />
+                </label>
+                <label className="field" style={{ gap: 2 }}>
+                  <span style={{ fontSize: 10.5, color: 'var(--text-dim)' }}>To Port</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={64}
+                    className="input mono"
+                    placeholder="—"
+                    value={c.toPort ?? ''}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      updateCable({ toPort: e.target.value && Number.isFinite(v) && v > 0 ? v : undefined });
+                    }}
+                  />
+                </label>
+              </div>
             </>
           ) : (
             <div style={{ fontSize: 12, color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: 4 }}>

@@ -1,28 +1,120 @@
-import React, { useMemo, useState } from 'react';
-import { ExternalLink, Pin, PinOff, Search } from 'lucide-react';
-import type { DiscoveredDevice } from '../../shared/types';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowDown, ArrowUp, Crosshair, ExternalLink, Pin, PinOff, Search, X } from 'lucide-react';
+import type { ArtNetFlow, DiscoveredDevice, DmxSubscription, SacnFlow } from '../../shared/types';
 
 interface DeviceTableProps {
   devices: DiscoveredDevice[];
+  artnetFlows?: ArtNetFlow[];
+  sacnFlows?: SacnFlow[];
+  initialQuerySeed?: { query: string; seq: number } | null;
   onToggleWatch: (ip: string, watched: boolean) => void;
   onUpdateLabel: (ip: string, label: string) => void;
   onOpenWebUi?: (ip: string) => void;
+  onLocateOnMap?: (ip: string) => void;
+  onInspectDmx?: (sub: DmxSubscription) => void;
 }
 
 type FilterMode = 'all' | 'issues' | 'watched' | 'offsubnet';
+type SortKey = 'default' | 'ip' | 'name' | 'dept' | 'vendor' | 'status';
+
+function compareIpv4(a: string, b: string): number {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < 4; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return a.localeCompare(b);
+}
+
+function deviceProtocolTags(d: DiscoveredDevice): { showTags: string[]; discoveryTags: string[]; allTags: string[] } {
+  const showTags: string[] = [];
+  if (d.seenBy.artnetReply || d.seenBy.artnetDmx) showTags.push('Art-Net');
+  if (d.seenBy.artTc) showTags.push('Art-Net TC');
+  if (d.seenBy.sacn) showTags.push('sACN');
+  if (d.seenBy.kinet) showTags.push('KiNET');
+  if (d.seenBy.dante) showTags.push('Dante');
+  if (d.seenBy.ptp) showTags.push('PTP');
+  if (d.seenBy.sap) showTags.push('AES67');
+  if (d.seenBy.osc || d.seenBy.oscService) showTags.push('OSC');
+  if (d.seenBy.ndi) showTags.push('NDI');
+  if (d.seenBy.qlab) showTags.push('QLab');
+  if (d.seenBy.citp) showTags.push('CITP');
+  if (d.seenBy.psn) showTags.push('PSN');
+  if (d.seenBy.netMidi) showTags.push('MIDI');
+  if (d.seenBy.snmp) showTags.push('SNMP');
+  const discoveryTags: string[] = [];
+  if (d.seenBy.ping) discoveryTags.push('Ping');
+  if (d.seenBy.arp) discoveryTags.push('ARP');
+  return { showTags, discoveryTags, allTags: [...showTags, ...discoveryTags] };
+}
 
 export const DeviceTable: React.FC<DeviceTableProps> = ({
   devices,
+  artnetFlows = [],
+  sacnFlows = [],
+  initialQuerySeed,
   onToggleWatch,
   onUpdateLabel,
   onOpenWebUi,
+  onLocateOnMap,
+  onInspectDmx,
 }) => {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');
+  const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>({
+    key: 'default',
+    dir: 'asc',
+  });
+
+  useEffect(() => {
+    if (!initialQuerySeed) return;
+    setFilter('all');
+    setQuery(initialQuerySeed.query);
+  }, [initialQuerySeed]);
+
+  const dmxByIp = useMemo(() => {
+    const map = new Map<string, DmxSubscription>();
+    for (const f of artnetFlows) {
+      const existing = map.get(f.src);
+      if (!existing || f.active) {
+        map.set(f.src, { protocol: 'artnet', universe: f.universe, src: f.src });
+      }
+    }
+    for (const f of sacnFlows) {
+      if (!map.has(f.src)) {
+        map.set(f.src, { protocol: 'sacn', universe: f.universe, src: f.src, cid: f.cid });
+      }
+    }
+    return map;
+  }, [artnetFlows, sacnFlows]);
+
+  const counts = useMemo(() => {
+    let watched = 0;
+    let issues = 0;
+    let offsubnet = 0;
+    for (const d of devices) {
+      if (d.watched) watched++;
+      if (d.macHistory.length > 1 || !d.onAnyAdapterSubnet || !d.online || Boolean(d.danteOffline)) {
+        issues++;
+      }
+      if (!d.onAnyAdapterSubnet) offsubnet++;
+    }
+    return { watched, issues, offsubnet };
+  }, [devices]);
+
+  const toggleSort = (key: SortKey) => {
+    setSort((prev) => {
+      if (prev.key === key) {
+        return { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' };
+      }
+      return { key, dir: 'asc' };
+    });
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return devices.filter((d) => {
+    const list = devices.filter((d) => {
       if (filter === 'issues') {
         const hasIssue =
           d.macHistory.length > 1 || !d.onAnyAdapterSubnet || !d.online || Boolean(d.danteOffline);
@@ -34,16 +126,54 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
       }
 
       if (!q) return true;
+      const { allTags } = deviceProtocolTags(d);
+      const isOnline = d.online && !d.danteOffline;
+      const statusText = [
+        isOnline ? 'online' : 'offline',
+        d.danteOffline ? 'dante offline' : '',
+        d.macHistory.length > 1 ? 'ip conflict' : '',
+        !d.onAnyAdapterSubnet ? 'off-subnet' : '',
+      ].join(' ');
       return (
         d.ip.toLowerCase().includes(q) ||
         d.displayName.toLowerCase().includes(q) ||
         (d.mac || '').toLowerCase().includes(q) ||
         (d.vendor || '').toLowerCase().includes(q) ||
         d.department.toLowerCase().includes(q) ||
-        d.label.toLowerCase().includes(q)
+        d.label.toLowerCase().includes(q) ||
+        allTags.some((t) => t.toLowerCase().includes(q)) ||
+        statusText.includes(q)
       );
     });
-  }, [devices, filter, query]);
+
+    if (sort.key === 'default') return list;
+    const sign = sort.dir === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      switch (sort.key) {
+        case 'ip':
+          return compareIpv4(a.ip, b.ip) * sign;
+        case 'name':
+          return (a.label || a.displayName).localeCompare(b.label || b.displayName) * sign;
+        case 'dept':
+          return a.department.localeCompare(b.department) * sign;
+        case 'vendor':
+          return (a.vendor || '').localeCompare(b.vendor || '') * sign;
+        case 'status': {
+          const sa = a.online && !a.danteOffline ? 1 : 0;
+          const sb = b.online && !b.danteOffline ? 1 : 0;
+          if (sa !== sb) return (sa - sb) * sign; // Offline first on first click (asc)
+          return ((a.latencyMs ?? 99999) - (b.latencyMs ?? 99999)) * sign;
+        }
+        default:
+          return 0;
+      }
+    });
+  }, [devices, filter, query, sort]);
+
+  const sortIcon = (key: SortKey) => {
+    if (sort.key !== key) return null;
+    return sort.dir === 'asc' ? <ArrowUp size={11} /> : <ArrowDown size={11} />;
+  };
 
   return (
     <div className="panel-card">
@@ -63,44 +193,45 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
               className={`pill-btn ${filter === 'watched' ? 'active' : ''}`}
               onClick={() => setFilter('watched')}
             >
-              Pinned ({devices.filter((d) => d.watched).length})
+              Pinned ({counts.watched})
             </button>
             <button
               type="button"
-              className={`pill-btn ${filter === 'issues' ? 'active' : ''}`}
+              className={`pill-btn ${filter === 'issues' ? 'active' : ''} ${counts.issues > 0 ? 'has-issues' : ''}`}
               onClick={() => setFilter('issues')}
             >
-              Issues
+              Issues ({counts.issues})
             </button>
             <button
               type="button"
-              className={`pill-btn ${filter === 'offsubnet' ? 'active' : ''}`}
+              className={`pill-btn ${filter === 'offsubnet' ? 'active' : ''} ${counts.offsubnet > 0 ? 'has-warn' : ''}`}
               onClick={() => setFilter('offsubnet')}
             >
-              Off-Subnet
+              Off-Subnet ({counts.offsubnet})
             </button>
           </div>
         </div>
 
-        <div style={{ position: 'relative' }}>
-          <Search
-            size={14}
-            style={{
-              position: 'absolute',
-              left: 10,
-              top: '50%',
-              transform: 'translateY(-50%)',
-              color: 'var(--text-dim)',
-            }}
-          />
+        <div className="device-search-wrap">
+          <Search size={14} color="var(--text-dim)" />
           <input
             type="text"
-            className="input"
-            style={{ paddingLeft: 30, width: 250 }}
-            placeholder="Filter IP, name, dept, MAC, vendor..."
+            className="input-bare device-search-input"
+            placeholder="Filter IP, name, protocol, status..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
+          {query && (
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              style={{ padding: '2px 5px' }}
+              onClick={() => setQuery('')}
+              aria-label="Clear filter"
+            >
+              <X size={12} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -108,11 +239,31 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
         <table className="data-table">
           <thead>
             <tr>
-              <th>IP Address</th>
-              <th>Name</th>
-              <th>Dept</th>
-              <th>Hardware</th>
-              <th>Status</th>
+              <th>
+                <button type="button" className="th-sort-btn" onClick={() => toggleSort('ip')}>
+                  IP Address {sortIcon('ip')}
+                </button>
+              </th>
+              <th>
+                <button type="button" className="th-sort-btn" onClick={() => toggleSort('name')}>
+                  Name {sortIcon('name')}
+                </button>
+              </th>
+              <th>
+                <button type="button" className="th-sort-btn" onClick={() => toggleSort('dept')}>
+                  Dept {sortIcon('dept')}
+                </button>
+              </th>
+              <th>
+                <button type="button" className="th-sort-btn" onClick={() => toggleSort('vendor')}>
+                  Hardware {sortIcon('vendor')}
+                </button>
+              </th>
+              <th>
+                <button type="button" className="th-sort-btn" onClick={() => toggleSort('status')}>
+                  Status {sortIcon('status')}
+                </button>
+              </th>
               <th>Protocols</th>
               <th>Pin</th>
             </tr>
@@ -127,19 +278,9 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
             ) : (
               filtered.map((dev) => {
                 const hasConflict = dev.macHistory.length > 1;
-                const tags: string[] = [];
-                if (dev.seenBy.artnetReply || dev.seenBy.artnetDmx) tags.push('Art-Net');
-                if (dev.seenBy.sacn) tags.push('sACN');
-                if (dev.seenBy.dante) tags.push('Dante');
-                if (dev.seenBy.ptp) tags.push('PTP');
-                if (dev.seenBy.osc || dev.seenBy.oscService) tags.push('OSC');
-                if (dev.seenBy.ndi) tags.push('NDI');
-                if (dev.seenBy.qlab) tags.push('QLab');
-                if (dev.seenBy.citp) tags.push('CITP');
-                if (dev.seenBy.psn) tags.push('PSN');
-                if (dev.seenBy.snmp) tags.push('SNMP');
-                if (dev.seenBy.ping) tags.push('Ping');
-                if (dev.seenBy.arp) tags.push('ARP');
+                const { showTags, discoveryTags } = deviceProtocolTags(dev);
+                const visibleTags = showTags.length > 0 ? showTags : discoveryTags;
+                const dmxSub = dmxByIp.get(dev.ip);
 
                 const showDetectedSub =
                   Boolean(dev.label) &&
@@ -150,10 +291,21 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                 return (
                   <tr key={dev.ip}>
                     <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'nowrap' }}>
                         <span className="mono" style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
                           {dev.ip}
                         </span>
+                        {onLocateOnMap && (
+                          <button
+                            type="button"
+                            className="icon-link-btn"
+                            onClick={() => onLocateOnMap(dev.ip)}
+                            title={`Locate ${dev.displayName || dev.ip} on Signal Map`}
+                            aria-label={`Locate ${dev.ip} on Signal Map`}
+                          >
+                            <Crosshair size={12} />
+                          </button>
+                        )}
                         {!dev.isSelf && onOpenWebUi && (
                           <button
                             type="button"
@@ -192,6 +344,10 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.currentTarget.blur();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.currentTarget.value = dev.label || '';
+                            e.currentTarget.blur();
                           }
                         }}
                       />
@@ -228,16 +384,33 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                           Online{dev.latencyMs !== null ? ` · ${dev.latencyMs}ms` : ''}
                         </span>
                       ) : (
-                        <span className="badge badge-problem">Offline</span>
+                        <span className="badge badge-problem">
+                          {dev.danteOffline
+                            ? 'Dante offline'
+                            : dev.missedProbes > 0
+                              ? `Offline (${dev.missedProbes})`
+                              : 'Offline'}
+                        </span>
                       )}
                     </td>
                     <td>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                        {tags.map((t) => (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+                        {visibleTags.map((t) => (
                           <span key={t} className="badge badge-neutral">
                             {t}
                           </span>
                         ))}
+                        {dmxSub && onInspectDmx && (
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            style={{ padding: '1px 7px', fontSize: 11 }}
+                            onClick={() => onInspectDmx(dmxSub)}
+                            title={`Inspect ${dmxSub.protocol === 'artnet' ? 'Art-Net' : 'sACN'} Universe ${dmxSub.universe}`}
+                          >
+                            DMX U{dmxSub.universe}
+                          </button>
+                        )}
                       </div>
                     </td>
                     <td>
