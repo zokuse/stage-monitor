@@ -422,7 +422,7 @@ export function evaluateDiagnostics(input: DiagnosticsInput): DiagnosticsOutput 
     for (const p of dev.artnet.ports) {
       if (p.canOutput) outIdx++;
       const portLabel = p.canOutput ? outIdx : p.port + 1;
-      if (p.merging) {
+      if (p.merging && !adapterOffline && dev.online) {
         findings.push({
           id: `lighting-merging-${dev.ip}-${p.bindIndex}-${p.port}`,
           category: 'lighting',
@@ -572,9 +572,8 @@ export function evaluateDiagnostics(input: DiagnosticsInput): DiagnosticsOutput 
   if (
     !adapterOffline &&
     ptpPortListening &&
-    danteDevices.length > 0 &&
-    v1Clocks.length === 0 &&
-    v2Clocks.length === 0
+    danteDevices.some((d) => !d.danteOffline) &&
+    ptpClocks.length === 0
   ) {
     findings.push({
       id: 'sound-no-ptp',

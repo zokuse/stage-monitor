@@ -1,6 +1,25 @@
 # Changelog
 
-All notable changes to **StageMonitor** from `v1.0.1` to `v1.0.8` are documented in this file.
+All notable changes to **StageMonitor** from `v1.0.1` to `v1.0.9` are documented in this file.
+
+---
+
+## [v1.0.9]
+
+Introduces Custom MAC / OUI Vendor Overrides for OEM lighting & show hardware, a cohesive Studio Tray & Matte Device Card UI redesign, Art-Net/sACN live telemetry & wiring accuracy improvements, and a full 4-batch stability, security, and performance hardening pass.
+
+### Features
+- **Custom MAC / OUI Vendor Override**: Assign custom hardware vendor names globally or per OUI prefix / exact MAC address in `DeviceDrawer` and `InspectorPanel`, live-updating discovered device rows, `ShortVendor`, and Signal Map subtitles without overriding Private/Randomized MAC protection.
+- **Physical Port & Wire Route Fidelity**: Strictly orders multi-universe Art-Net route edges ascending (`U0..U7`), centers multi-wire hover badge stacks while keeping standalone links (`Monitor Link down`) anchored to their wires, propagates switch port link-down states immediately to connected Art-Net node routes/pills, and distinguishes bidirectional (`0xC0`) DMX Input vs Output modes accurately.
+
+### UI & UX
+- **Studio Tray Toolbar & Matte Device Cards**: Redesigned the Signal Map connection bar into a balanced single-row tray (`conn-summary-pill` + `conn-proto-group` + anchored right toolbar), added compact 10-protocol `All` mode keeping tools locked top-right, and unified `.zoombar`, `TopBar`, `LiveView`/`DeviceTable` filter trays, `ResultsView` KPI strip, and `DmxViewerModal` controls.
+- **Matte Card Casing & Performance**: Replaced the card top color stripe with a solid matte `#131926` card (`1.5px` steel border + top-edge highlight, synced to PNG export), added compact `S/M/L` scaling, and eliminated `DeviceDrawer` backdrop/scroll lag and passive wheel zoom warnings.
+
+### Security, Engine & Reliability
+- **4-Batch Codebase Hardening**:
+  - **Engine & Protocols**: Guarded sACN `Preview_Data` & `Stream_Terminated` flags, reset stale Art-Net per-port watches when repatching universes, deduplicated multi-bind ArtPollReply recovery logs, preserved `This Computer` labels, tightened `tplinkHttp` array index alignment & JS login wall detection, fixed SNMP varbind error checks, and added European comma-decimal ping parsing.
+  - **Persistence & Exports**: Redacted `httpPass` credentials in exports/snapshots, added SVG/HTML escaping & CSV formula injection sanitization in reports and event log exports, enforced atomic show file writes and strict renderer URL/IPC input guards, and added SHA-512 installer verification & retry/cleanup safety in the updater.
 
 ---
 

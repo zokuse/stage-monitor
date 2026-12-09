@@ -60,7 +60,8 @@ function parseChannelFilter(query: string): Set<number> | null {
       set.add(single);
     }
   }
-  return set.size > 0 ? set : null;
+  if (set.size > 0) return set;
+  return new Set<number>();
 }
 
 const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
@@ -228,6 +229,22 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
 
     const samples = historySamplesRef.current;
     if (samples.length === 0) return;
+
+    if (samples.length === 1) {
+      const y = h - 3 - ((h - 6) * (samples[0] || 0)) / 255;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(w - 4, y, 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fill();
+      return;
+    }
 
     const maxSamples = 120;
     const stepX = w / Math.max(1, maxSamples - 1);
@@ -575,7 +592,7 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
       }
 
       // Search / Active-only dim overlay & search highlight outline
-      const hasSearch = Boolean(filterSet && filterSet.size > 0);
+      const hasSearch = Boolean(filterSet);
       if (hasSearch || onlyAct) {
         ctx.fillStyle = 'rgba(11, 15, 23, 0.72)';
         for (let i = 0; i < 512; i++) {
@@ -590,12 +607,13 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
           ctx.fillRect(x, y, cellW, cellH);
         }
 
-        if (hasSearch) {
+        if (hasSearch && filterSet!.size > 0) {
           ctx.beginPath();
           ctx.strokeStyle = '#38bdf8';
           ctx.lineWidth = 1.5;
           for (const chNum of filterSet!) {
             const i = chNum - 1;
+            if (onlyAct && (ch[i] || 0) <= 0) continue;
             const col = i % cols;
             const row = Math.floor(i / cols);
             const x = pad + col * (cellW + colGap);
@@ -638,7 +656,19 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
   const isOpen = Boolean(target);
 
   useEffect(() => {
-    if (!isOpen) return undefined;
+    if (!isOpen) {
+      if (bgCanvasRef.current) {
+        bgCanvasRef.current.width = 0;
+        bgCanvasRef.current.height = 0;
+        bgCanvasRef.current = null;
+      }
+      if (fgCanvasRef.current) {
+        fgCanvasRef.current.width = 0;
+        fgCanvasRef.current.height = 0;
+        fgCanvasRef.current = null;
+      }
+      return undefined;
+    }
     const canvas = canvasRef.current;
     if (!canvas) return undefined;
 
@@ -665,7 +695,7 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
   }, [isOpen, rebuildStaticLayers, scheduleDraw]);
 
   useEffect(() => {
-    if (selectedCh === null) return undefined;
+    if (!isOpen || selectedCh === null) return undefined;
     const scope = scopeCanvasRef.current;
     if (!scope) return undefined;
 
@@ -689,7 +719,7 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
     });
     ro.observe(scope);
     return () => ro.disconnect();
-  }, [drawScopeNow, selectedCh]);
+  }, [drawScopeNow, isOpen, selectedCh]);
 
   const targetProto = target?.protocol;
   const targetUni = target?.universe;
@@ -884,6 +914,18 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
     ? `${target.protocol}|${target.universe}|${target.src || ''}|${target.cid || ''}`
     : '';
 
+  const togglePaused = useCallback(() => {
+    setPaused((p) => {
+      const next = !p;
+      optsRef.current.paused = next;
+      if (!next) {
+        lastFrameAtRef.current = performance.now();
+        setStreamStale(false);
+      }
+      return next;
+    });
+  }, []);
+
   const selectChannelForScope = useCallback(
     (chIdx: number | null) => {
       selectedChRef.current = chIdx;
@@ -919,7 +961,7 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
 
       if (e.code === 'Space') {
         e.preventDefault();
-        setPaused((p) => !p);
+        togglePaused();
       } else if (e.key === '/') {
         e.preventDefault();
         searchInputRef.current?.focus();
@@ -956,7 +998,7 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [onChangeTarget, onClose, selectChannelForScope, selectedKey, target, universeOptions]);
+  }, [onChangeTarget, onClose, selectChannelForScope, selectedKey, target, togglePaused, universeOptions]);
 
   const hitTestCell = useCallback((clientX: number, clientY: number): number | null => {
     const canvas = canvasRef.current;
@@ -1068,27 +1110,36 @@ const DmxViewerModalInner: React.FC<DmxViewerModalProps> = ({
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          <div className="conn-tool-group" style={{ flexShrink: 0 }}>
             <button
               type="button"
-              className={`pill-btn ${activeOnly ? 'active' : ''}`}
+              className={`conn-tool-btn ${activeOnly ? 'is-active' : ''}`}
               onClick={() => setActiveOnly((v) => !v)}
             >
-              Active only (<span ref={activeBtnCountRef}>0</span>)
+              <span>
+                Active only (<span ref={activeBtnCountRef}>0</span>)
+              </span>
             </button>
 
             <button
               type="button"
-              className={`btn btn-sm ${paused ? 'dmx-btn-frozen' : 'btn-ghost'}`}
-              onClick={() => setPaused((p) => !p)}
+              className={`conn-tool-btn ${paused ? 'dmx-btn-frozen' : ''}`}
+              onClick={togglePaused}
               title={paused ? 'Resume live stream (Space)' : 'Freeze current DMX frame (Space)'}
             >
               {paused ? <Play size={12} /> : <Pause size={12} />}
-              {paused ? 'Resume' : 'Freeze'}
+              <span>{paused ? 'Resume' : 'Freeze'}</span>
             </button>
 
-            <button type="button" className="btn btn-sm btn-ghost" onClick={onClose} aria-label="Close">
-              <X size={15} />
+            <span className="conn-seg-divider" aria-hidden="true" />
+
+            <button
+              type="button"
+              className="conn-tool-btn"
+              onClick={onClose}
+              aria-label="Close"
+            >
+              <X size={14} />
             </button>
           </div>
         </div>

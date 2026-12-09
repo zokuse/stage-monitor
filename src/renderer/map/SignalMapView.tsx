@@ -58,6 +58,8 @@ import {
   getEndpointBounds,
   getVisibleMapCards,
   guessSwitchModel,
+  placeNonOverlappingLabelY,
+  type PlacedLabelBox,
   rackRect,
   resolveDeptColors,
   SWATCH_COLORS,
@@ -74,12 +76,17 @@ import { RackFaceplate } from './RackFaceplate';
 import { ShortcutsModal } from './ShortcutsModal';
 import { SignalColorsModal } from './SignalColorsModal';
 import { LiveTimecodeText } from '../components/LiveTimecodeText';
-import { computeMaxSeverity, partitionDismissibleFindings } from '../../shared/alerts';
+import {
+  computeMaxSeverity,
+  filterFindingsForRigProfile,
+  partitionDismissibleFindings,
+} from '../../shared/alerts';
 
 interface SignalMapViewProps {
   showId: string;
   snapshot: MonitorSnapshot;
   layout: ShowLayout;
+  vendorOverrides?: Record<string, string>;
   activeShowName: string;
   alertMuted: boolean;
   onToggleAlertMuted: () => void;
@@ -92,6 +99,7 @@ interface SignalMapViewProps {
   focusIpRequest?: { ip: string; seq: number } | null;
   onToggleWatch: (ip: string, watched: boolean) => void;
   onUpdateLabel: (ip: string, label: string) => void;
+  onSetVendorOverride?: (keysToClear: string[], targetKey: string | null, vendor: string) => void;
   onOpenWebUi: (ip: string) => void;
   onInspectDmx: (sub: DmxSubscription) => void;
   onOpenTimecode: () => void;
@@ -140,6 +148,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   showId,
   snapshot,
   layout,
+  vendorOverrides,
   activeShowName,
   alertMuted,
   onToggleAlertMuted,
@@ -152,6 +161,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   focusIpRequest,
   onToggleWatch,
   onUpdateLabel,
+  onSetVendorOverride,
   onOpenWebUi,
   onInspectDmx,
   onOpenTimecode,
@@ -218,15 +228,19 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   const [sidePrefs, setSidePrefs] = useState<SidePrefs>(loadSidePrefs);
 
   const updateSidePref = <K extends keyof SidePrefs>(key: K, val: SidePrefs[K]) => {
-    setSidePrefs((prev) => {
-      const next = { ...prev, [key]: val };
-      try {
-        localStorage.setItem('sm.sidePrefs', JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    const next = { ...sidePrefs, [key]: val };
+    setSidePrefs(next);
+    try {
+      localStorage.setItem('sm.sidePrefs', JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    if (
+      (key === 'showTrafficTab' && !val && sideTab === 'traffic') ||
+      (key === 'showLogTab' && !val && sideTab === 'log')
+    ) {
+      setSideTab('alerts');
+    }
   };
 
   const snapEnabled = layout.snapGrid ?? true;
@@ -274,10 +288,13 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   } = useMemo(
     () =>
       partitionDismissibleFindings(
-        [...snapshot.findings, ...rackIssues, ...baselineIssues],
+        filterFindingsForRigProfile(
+          [...snapshot.findings, ...rackIssues, ...baselineIssues],
+          rigProfile,
+        ),
         layout.dismissedWarnings,
       ),
-    [baselineIssues, layout.dismissedWarnings, rackIssues, snapshot.findings],
+    [baselineIssues, layout.dismissedWarnings, rackIssues, rigProfile, snapshot.findings],
   );
 
   const layoutRef = useRef(layout);
@@ -360,11 +377,30 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     [layout, onChangeLayout],
   );
 
+  const pruneSelForLayout = (s: MapSelection, target: ShowLayout): MapSelection => {
+    if (!s) return null;
+    if (s.kind === 'zone') return target.zones.some((z) => z.id === s.id) ? s : null;
+    if (s.kind === 'rack') return target.racks.some((r) => r.id === s.id) ? s : null;
+    if (s.kind === 'unit' || s.kind === 'port') {
+      return target.racks.some(
+        (r) => r.id === s.rackId && r.units.some((u) => u.id === s.unitId),
+      )
+        ? s
+        : null;
+    }
+    if (s.kind === 'cable') return target.cables.some((c) => c.id === s.id) ? s : null;
+    if (s.kind === 'label') return target.labels.some((l) => l.id === s.id) ? s : null;
+    return s;
+  };
+
   const handleUndo = useCallback(() => {
     if (undoStack.length === 0) return;
     const prev = undoStack[undoStack.length - 1];
     setUndoStack((u) => u.slice(0, -1));
     setRedoStack((r) => [...r.slice(-29), layout]);
+    setMultiSel([]);
+    setRenaming(null);
+    setSel((cur) => pruneSelForLayout(cur, prev));
     onChangeLayout(prev);
   }, [layout, onChangeLayout, undoStack]);
 
@@ -373,6 +409,9 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     const next = redoStack[redoStack.length - 1];
     setRedoStack((r) => r.slice(0, -1));
     setUndoStack((u) => [...u.slice(-29), layout]);
+    setMultiSel([]);
+    setRenaming(null);
+    setSel((cur) => pruneSelForLayout(cur, next));
     onChangeLayout(next);
   }, [layout, onChangeLayout, redoStack]);
 
@@ -384,6 +423,20 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     setSel(null);
     setMultiSel([]);
     setClipboard(null);
+    setRenaming(null);
+    setShortcutsOpen(false);
+    setColorsOpen(false);
+    setSearchOpen(false);
+    setGearOpen(false);
+    marqueeRef.current = null;
+    setMarquee(null);
+    dragRef.current = null;
+    setSpaceDown(false);
+    setCableMode(false);
+    setCableStart(null);
+    setDragWiring(false);
+    setCursorWorld(null);
+    setDeptFilter(null);
     didInitialFitRef.current = false;
   }, [showId]);
 
@@ -483,6 +536,15 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     }
     return undefined;
   }, [snapshot.showMode]);
+
+  useEffect(() => {
+    if (!editing) {
+      setRenaming(null);
+      setMultiSel([]);
+      marqueeRef.current = null;
+      setMarquee(null);
+    }
+  }, [editing]);
 
   const deleteSelection = useCallback(() => {
     if (!editing) return;
@@ -648,12 +710,30 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     [commitLayout, layout],
   );
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  const runKeyDownRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  const runDocKeyDownRef = useRef<(e: KeyboardEvent) => void>(() => {});
+
+  runKeyDownRef.current = (e: KeyboardEvent) => {
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || targetEl?.isContentEditable) {
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((o) => !o);
+        return;
+      }
+
+      if (shortcutsOpen || colorsOpen || searchOpen) {
+        return;
+      }
 
       if (e.code === 'Space') {
+        if (tag === 'BUTTON' || tag === 'A' || targetEl?.getAttribute('role') === 'button') {
+          return;
+        }
         e.preventDefault();
         setSpaceDown(true);
         return;
@@ -672,12 +752,6 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
         cancelWiring();
         setSel(null);
         setMultiSel([]);
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setSearchOpen((o) => !o);
         return;
       }
 
@@ -765,9 +839,9 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
         nudgeSelection(dx, dy);
       }
-    };
+  };
 
-    const onDocKeyDown = (e: KeyboardEvent) => {
+  runDocKeyDownRef.current = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       const targetEl = e.target as HTMLElement | null;
       const tag = targetEl?.tagName;
@@ -797,8 +871,11 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       if (snapshot.showMode && !sel && multiSel.length === 0 && !gearOpen && !cableMode && !cableStart) {
         setSideOpen(false);
       }
-    };
+  };
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => runKeyDownRef.current(e);
+    const onDocKeyDown = (e: KeyboardEvent) => runDocKeyDownRef.current(e);
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') setSpaceDown(false);
     };
@@ -811,35 +888,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [
-    buildClipboardFromSelection,
-    cableMode,
-    cableStart,
-    cancelWiring,
-    cards,
-    clipboard,
-    colorsOpen,
-    commitLayout,
-    deleteSelection,
-    dragWiring,
-    editing,
-    fitView,
-    gearOpen,
-    handleRedo,
-    handleUndo,
-    layout,
-    multiSel.length,
-    nudgeSelection,
-    onNotify,
-    pasteClipboardData,
-    searchOpen,
-    sel,
-    shortcutsOpen,
-    sideOpen,
-    snapEnabled,
-    snapshot.showMode,
-    zoom,
-  ]);
+  }, []);
 
   const zoomAtCenter = (nextZoom: number) => {
     const vp = viewportRef.current;
@@ -860,7 +909,8 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   const zoomAtCenterRef = useRef<((z: number) => void) | null>(null);
   zoomAtCenterRef.current = zoomAtCenter;
 
-  const handleWheel = (e: React.WheelEvent) => {
+  const runWheelRef = useRef<(e: WheelEvent) => void>(() => {});
+  runWheelRef.current = (e: WheelEvent) => {
     e.preventDefault();
     const vp = viewportRef.current;
     if (!vp) return;
@@ -877,6 +927,14 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       y: Math.round(sy - worldY * nextZoom),
     });
   };
+
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return undefined;
+    const onWheel = (e: WheelEvent) => runWheelRef.current(e);
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    return () => vp.removeEventListener('wheel', onWheel);
+  }, []);
 
   const dragRef = useRef<{
     type: 'pan' | 'marquee' | 'items' | 'zoneResize';
@@ -1070,7 +1128,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
 
       const worldDx = dx / ctx.zoom;
       const worldDy = dy / ctx.zoom;
-      let next = d.latestLayout;
+      let next = ctx.layout;
 
       if (d.type === 'zoneResize' && d.zoneId) {
         next = {
@@ -1208,7 +1266,16 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     };
 
     const onBlur = () => {
+      const d = dragRef.current;
+      if (d?.type === 'pan' && d.latestPanX !== undefined && d.latestPanY !== undefined) {
+        setPan({ x: d.latestPanX, y: d.latestPanY });
+      }
+      if (d?.type === 'marquee') {
+        marqueeRef.current = null;
+        setMarquee(null);
+      }
       dragRef.current = null;
+      setSpaceDown(false);
       setDragWiring(false);
       if (!dragCtxRef.current.cableMode) {
         setCableStart(null);
@@ -1405,6 +1472,9 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       allCards.filter((c) => !layout.racks.some((r) => r.units.some((u) => u.linkedIp === c.id))),
       cleared,
     );
+    const rackLinkedIps = new Set(
+      layout.racks.flatMap((r) => r.units.map((u) => u.linkedIp).filter(Boolean)),
+    );
     const mergedCards = placed ? { ...placed.cards } : {};
     for (const [id, prev] of Object.entries(layout.cards)) {
       if (mergedCards[id]) {
@@ -1416,6 +1486,8 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
           photo: prev.photo,
           icon: prev.icon,
         };
+      } else if (!rackLinkedIps.has(id)) {
+        mergedCards[id] = prev;
       }
     }
     commitLayout({ ...layout, cards: mergedCards });
@@ -1702,7 +1774,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       PSN: 'PSN',
       CITP: 'CITP',
       OSC: 'OSC',
-      'Dante clock (PTPv1)': 'Dante clock',
+      'Dante clock (PTPv1)': 'PTPv1',
       'AES67 clock (PTPv2)': 'PTPv2',
       'AES67 / Ravenna (SAP)': 'AES67',
       'mDNS (Dante, NDI, QLab, MIDI)': 'mDNS',
@@ -1842,6 +1914,8 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     return null;
   }, [allCards, editing, layout.racks, sel]);
 
+  const handleCloseDrawer = useCallback(() => setSel(null), []);
+
   const activeHighlightId =
     hoveredId ??
     (sel?.kind === 'card' || sel?.kind === 'cable'
@@ -1852,19 +1926,13 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
 
   const cableRenderData = useMemo(() => {
     const pairCount: Record<string, number> = {};
-    const lblBoxes: Array<{ x: number; y: number; w: number }> = [];
-    const placeLbl = (x: number, y: number, text: string): number => {
-      const w = text.length * 6.8 + 14;
-      const h = 18;
-      const hit = (yy: number) =>
-        lblBoxes.some((b) => Math.abs(b.x - x) < (b.w + w) / 2 + 2 && Math.abs(b.y - yy) < h);
-      let yy = y;
-      for (let i = 1; i < 9 && hit(yy); i++) {
-        yy = y + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * (h + 2);
-      }
-      lblBoxes.push({ x, y: yy, w });
-      return yy;
-    };
+    const lblBoxes: PlacedLabelBox[] = [];
+    const placeLbl = (
+      x: number,
+      y: number,
+      text: string,
+      mode: 'down' | 'nearest' = 'nearest',
+    ): number => placeNonOverlappingLabelY(lblBoxes, x, y, text, mode);
 
     const manualPortLinks = new Set<string>();
     for (const c of layout.cables) {
@@ -1907,12 +1975,12 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
         cableLabelsMode === 'all';
       const displayLabel = health === 'bad' ? `✕ ${labelText}` : labelText;
       const labelY = showLabel
-        ? placeLbl(geom.mid.x, geom.mid.y - (health === 'bad' ? 22 : 14), displayLabel)
+        ? placeLbl(geom.mid.x, geom.mid.y - (health === 'bad' ? 22 : 14), displayLabel, 'nearest')
         : 0;
       return [{ cable: c, geom, health, isSel, isIncident, displayLabel, showLabel, labelY }];
     });
 
-    const auto = visibleAutoEdges.flatMap((edge) => {
+    const filteredAuto = visibleAutoEdges.flatMap((edge) => {
       const isIncident =
         activeHighlightId === edge.id ||
         (activeHighlightId !== null && (edge.fromId === activeHighlightId || edge.toId === activeHighlightId));
@@ -1923,19 +1991,101 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       const bTo = getEndpointBounds(edge.toId, layout, cards);
       if (!bFrom || !bTo) return [];
       const pk = [edge.fromId, edge.toId].sort().join('>');
-      const k = (pairCount[pk] = (pairCount[pk] || 0) + 1);
-      const geom = computeCablePath(bFrom, bTo, k - 1);
       const showLabel = isIncident || !edge.active;
       const displayLabel = !edge.active
-        ? edge.kind === 'snmp'
-          ? `✕ ${edge.label} down`
-          : `${edge.label} stopped`
+        ? edge.downLabel ||
+          (edge.kind === 'snmp'
+            ? `✕ ${edge.label} down`
+            : `${edge.label} stopped`)
         : edge.label;
-      const labelY = showLabel
-        ? placeLbl(geom.mid.x, geom.mid.y - (!edge.active ? 22 : 14), displayLabel)
-        : 0;
-      return [{ edge, geom, isIncident, displayLabel, showLabel, labelY }];
+      return [{ edge, bFrom, bTo, pk, isIncident, showLabel, displayLabel }];
     });
+
+    const autoPairTotal: Record<string, number> = {};
+    for (const item of filteredAuto) {
+      autoPairTotal[item.pk] = (autoPairTotal[item.pk] || 0) + 1;
+    }
+    const autoPairSeen: Record<string, number> = {};
+    const autoGeoms = filteredAuto.map((item) => {
+      const idx = autoPairSeen[item.pk] || 0;
+      autoPairSeen[item.pk] = idx + 1;
+      const count = autoPairTotal[item.pk];
+      // Spread multi-edge protocol bundles symmetrically around center instead of bowing downward only
+      const offsetIndex = count > 1 ? idx - (count - 1) / 2 : 0;
+      const geom = computeCablePath(item.bFrom, item.bTo, offsetIndex);
+      return { ...item, geom, bundleIdx: idx, bundleCount: count };
+    });
+
+    const visibleLblPairTotal: Record<string, number> = {};
+    for (const item of autoGeoms) {
+      if (item.showLabel) {
+        visibleLblPairTotal[item.pk] = (visibleLblPairTotal[item.pk] || 0) + 1;
+      }
+    }
+    const visibleLblPairSeen: Record<string, number> = {};
+    const autoGeomsWithVis = autoGeoms.map((item) => {
+      if (!item.showLabel) {
+        return { ...item, visibleLblIdx: 0, visibleLblCount: visibleLblPairTotal[item.pk] || 0 };
+      }
+      const vIdx = visibleLblPairSeen[item.pk] || 0;
+      visibleLblPairSeen[item.pk] = vIdx + 1;
+      return { ...item, visibleLblIdx: vIdx, visibleLblCount: visibleLblPairTotal[item.pk] || 1 };
+    });
+
+    for (const item of autoGeomsWithVis) {
+      if (!item.edge.active && item.visibleLblCount <= 1) {
+        lblBoxes.push({
+          x: item.geom.mid.x,
+          y: item.geom.mid.y,
+          w: 20,
+        });
+      }
+    }
+
+    const autoLabelGroupMidY: Record<string, { sum: number; count: number }> = {};
+    for (const item of autoGeomsWithVis) {
+      if (item.showLabel && item.visibleLblCount > 1) {
+        const g = autoLabelGroupMidY[item.pk] || { sum: 0, count: 0 };
+        g.sum += item.geom.mid.y;
+        g.count += 1;
+        autoLabelGroupMidY[item.pk] = g;
+      }
+    }
+
+    // Place multi-label bundles first (centered vertically around visible labels' midpoint) and
+    // standalone links (e.g. Monitor Link down) afterwards using nearest-free-Y to stay next to their wire
+    const labelOrder = [
+      ...autoGeomsWithVis.map((g, i) => ({ g, i })).filter((x) => x.g.visibleLblCount > 1),
+      ...autoGeomsWithVis.map((g, i) => ({ g, i })).filter((x) => x.g.visibleLblCount <= 1),
+    ];
+    const placedLabelY = new Array<number>(autoGeomsWithVis.length).fill(0);
+    for (const { g, i } of labelOrder) {
+      if (!g.showLabel) continue;
+      if (g.visibleLblCount > 1) {
+        const grp = autoLabelGroupMidY[g.pk];
+        const centerY = grp && grp.count > 0 ? grp.sum / grp.count : g.geom.mid.y;
+        const centeredTargetY = Math.round(
+          centerY + (g.visibleLblIdx - (g.visibleLblCount - 1) / 2) * 24,
+        );
+        placedLabelY[i] = placeLbl(g.geom.mid.x, centeredTargetY, g.displayLabel, 'down');
+      } else {
+        placedLabelY[i] = placeLbl(
+          g.geom.mid.x,
+          g.geom.mid.y - (!g.edge.active ? 22 : 14),
+          g.displayLabel,
+          'nearest',
+        );
+      }
+    }
+
+    const auto = autoGeoms.map((item, i) => ({
+      edge: item.edge,
+      geom: item.geom,
+      isIncident: item.isIncident,
+      displayLabel: item.displayLabel,
+      showLabel: item.showLabel,
+      labelY: placedLabelY[i],
+    }));
 
     return { manual, auto };
   }, [activeHighlightId, allAutoEdges, autoWiresHoverOnly, cableLabelsMode, cards, editing, layout, sel, snapshot]);
@@ -2041,50 +2191,50 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
         <>
           <div className="conn-bar">
             <div className="conn-left">
-              <div className="conn-top">
-                <div className="conn-adapter">
+              <div
+                className={`conn-summary-pill sev-${connHeader.adapterSev}`}
+                title={
+                  snapshot.iface
+                    ? `${connHeader.nicTitle} · IP ${snapshot.iface.address} · Mask ${snapshot.iface.netmask} · Network ${snapshot.iface.network} · ${onlineCount}/${snapshot.devices.length} online`
+                    : 'No active network adapter'
+                }
+              >
+                <span className="conn-adapter">
                   <span className={`dot ${connHeader.adapterSev}`} />
                   <strong>{connHeader.nicTitle}</strong>
-                </div>
-                <div className="conn-metrics">
-                  <div className="conn-kv">
-                    <span className="conn-k">IP</span>
-                    <span className="mono conn-v">{snapshot.iface?.address || '—'}</span>
-                  </div>
-                  <div className="conn-kv">
-                    <span className="conn-k">Mask</span>
-                    <span className="mono conn-v">{snapshot.iface?.netmask || '—'}</span>
-                  </div>
-                  <div className="conn-kv">
-                    <span className="conn-k">Network</span>
-                    <span className="mono conn-v">{snapshot.iface?.network || '—'}</span>
-                  </div>
-                  <div
-                    className="conn-kv"
-                    title={`${onlineCount} online of ${snapshot.devices.length} discovered`}
-                  >
-                    <span className="conn-k">Devices</span>
-                    <span className="mono conn-v">{snapshot.devices.length} here</span>
-                  </div>
-                </div>
-                {hiddenCount > 0 && (
-                  <button
-                    type="button"
-                    className="pill-btn"
-                    onClick={handleAutoArrange}
-                    title="Click to auto-arrange and reveal hidden cards"
-                  >
-                    {hiddenCount} hidden (Restore)
-                  </button>
+                </span>
+                {snapshot.iface && (
+                  <>
+                    <span className="conn-seg-divider" aria-hidden="true" />
+                    <span className="mono conn-net-badge">
+                      {snapshot.iface.address}/{snapshot.iface.prefix}
+                    </span>
+                  </>
                 )}
+                <span className="conn-sep-dot" aria-hidden="true">·</span>
+                <span className="mono conn-dev-badge">
+                  {onlineCount}/{snapshot.devices.length} online
+                </span>
               </div>
 
-              <div className="conn-protos">
+              {hiddenCount > 0 && (
+                <button
+                  type="button"
+                  className="conn-panel-btn"
+                  style={{ padding: '5px 10px', fontSize: 11.5 }}
+                  onClick={handleAutoArrange}
+                  title="Click to auto-arrange and reveal hidden cards"
+                >
+                  {hiddenCount} hidden (Restore)
+                </button>
+              )}
+
+              <div className={`conn-proto-group ${rigProfile === 'all' ? 'is-compact' : ''}`}>
                 {connHeader.protoPills.map((p) => (
                   <button
                     key={p.key}
                     type="button"
-                    className={`conn-proto-pill is-${p.state}`}
+                    className={`conn-proto-seg is-${p.state}`}
                     title={p.title}
                     onClick={() => {
                       if (selectedLiveCard) setSel(null);
@@ -2099,13 +2249,14 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                     )}
                   </button>
                 ))}
+                <span className="conn-seg-divider" aria-hidden="true" />
                 <button
                   type="button"
-                  className={`conn-proto-pill is-${tcHeaderState.state}`}
+                  className={`conn-proto-seg is-${tcHeaderState.state}`}
                   title={tcHeaderState.title}
                   onClick={onOpenTimecode}
                 >
-                  <Clock size={11} />
+                  <Clock size={12} />
                   {tcHeaderState.state === 'live' ? (
                     <LiveTimecodeText
                       source={{ kind: 'primary' }}
@@ -2114,22 +2265,25 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                       className="mono"
                     />
                   ) : (
-                    <span>{tcHeaderState.label}</span>
+                    <span>{rigProfile === 'all' ? 'TC' : tcHeaderState.label}</span>
                   )}
                 </button>
                 {onToggleRigProfile && (
-                  <button
-                    type="button"
-                    className={`conn-proto-pill ${rigProfile === 'lighting' ? 'is-live' : 'is-idle'}`}
-                    onClick={onToggleRigProfile}
-                    title={
-                      rigProfile === 'lighting'
-                        ? 'Lighting Focus active (Lighting, OSC & active streams) — click to show All'
-                        : 'Hide idle Sound/Video protocols and focus on Lighting, OSC & Switches'
-                    }
-                  >
-                    <span>{rigProfile === 'lighting' ? 'Lighting Focus' : 'All Protocols'}</span>
-                  </button>
+                  <>
+                    <span className="conn-seg-divider" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className={`conn-proto-seg ${rigProfile === 'lighting' ? 'is-live' : 'is-idle'}`}
+                      onClick={onToggleRigProfile}
+                      title={
+                        rigProfile === 'lighting'
+                          ? 'Lighting Focus active (Lighting, OSC & active streams) — click to show All'
+                          : 'Showing All 10 protocols — click to switch to Lighting Focus'
+                      }
+                    >
+                      <span>{rigProfile === 'lighting' ? 'Lighting Focus' : 'All'}</span>
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -2399,7 +2553,6 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
           <div
             ref={viewportRef}
             className={`map-viewport ${spaceDown ? 'pan-cursor' : cableMode || dragWiring ? 'wire-cursor' : ''}`}
-            onWheel={handleWheel}
             onMouseDown={handleCanvasMouseDown}
             onContextMenu={(e) => {
               if (cableMode || cableStart || dragWiring) {
@@ -2849,7 +3002,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                 const isSel =
                   (sel?.kind === 'card' && sel.id === c.id) || isMultiSelected('card', c.id);
                 const isRenamingThis = renaming?.kind === 'card' && renaming.id === c.id;
-                const displayName = pos.customName || c.name;
+                const displayName = layout.deviceLabels?.[c.id] || pos.customName || c.name;
 
                 const isFilteredOut =
                   deptFilter === 'issues'
@@ -2867,7 +3020,6 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                       top: pos.y,
                       width: dim.w,
                       height: dim.h,
-                      borderTopColor: accent,
                     }}
                     onMouseEnter={() => setHoveredId(c.id)}
                     onMouseLeave={() => setHoveredId(null)}
@@ -2901,7 +3053,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                     }}
                     onDoubleClick={(e) => {
                       e.stopPropagation();
-                      if (editing) {
+                      if (editing && !c.isSelf && !c.isVirtual) {
                         setRenaming({ kind: 'card', id: c.id, draft: displayName });
                       }
                     }}
@@ -2911,7 +3063,10 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                         {pos.photo ? (
                           <img src={pos.photo} alt="" className="card-thumb" />
                         ) : (
-                          <span className="card-icon-badge" style={{ background: `${accent}1f` }}>
+                          <span
+                            className="card-icon-badge"
+                            style={{ background: `${accent}18`, borderColor: `${accent}40` }}
+                          >
                             <DeviceIcon kind={iconKind} size={14} color={accent} />
                           </span>
                         )}
@@ -3117,6 +3272,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                 editing={editing}
                 onClose={() => setSel(null)}
                 onCommitLayout={commitLayout}
+                onUpdateLayoutFromLatest={commitFromLatest}
                 onToggleWatch={onToggleWatch}
                 onUpdateLabel={onUpdateLabel}
                 onOpenWebUi={onOpenWebUi}
@@ -3238,9 +3394,11 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
             card={selectedLiveCard}
             snapshot={snapshot}
             layout={layout}
-            onClose={() => setSel(null)}
+            vendorOverrides={vendorOverrides}
+            onClose={handleCloseDrawer}
             onToggleWatch={onToggleWatch}
             onUpdateLabel={onUpdateLabel}
+            onSetVendorOverride={onSetVendorOverride}
             onOpenWebUi={onOpenWebUi}
             onRemovePlannedDevice={handleRemovePlannedDevice}
             onInspectDmx={onInspectDmx}
@@ -3302,10 +3460,13 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
         open={colorsOpen}
         colors={deptColors}
         onChangeColor={(dept, color) =>
-          commitLayout({
-            ...layout,
-            colors: { ...(layout.colors || {}), [dept]: color },
-          })
+          commitLayout(
+            {
+              ...layout,
+              colors: { ...(layout.colors || {}), [dept]: color },
+            },
+            false,
+          )
         }
         onReset={() => commitLayout({ ...layout, colors: undefined })}
         onClose={() => setColorsOpen(false)}

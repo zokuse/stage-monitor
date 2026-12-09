@@ -125,6 +125,8 @@ export function applyLtcFrame(st: InternalLtcState, fr: LtcFrame, now: number): 
     st.prevWinMaxF = 0;
     st.curWinMaxF = fr.f;
     st.winStartAt = now;
+    st.fps = null;
+    st.fpsLabel = null;
   } else {
     if (fr.f > st.curWinMaxF) {
       st.curWinMaxF = fr.f;
@@ -137,28 +139,49 @@ export function applyLtcFrame(st: InternalLtcState, fr: LtcFrame, now: number): 
   }
 
   const peakF = Math.max(st.prevWinMaxF, st.curWinMaxF);
-  const nominal = peakF >= 29 ? 30 : peakF >= 24 ? 25 : peakF >= 23 ? 24 : null;
-  const fps = nominal === 30 && st.df ? 29.97 : nominal;
+  // Frame 29 uniquely identifies 30 / 29.97 fps immediately; for 24/25 fps wait until an
+  // actual second rollover from 23 or 24 so a 29.97/30 stream never flashes "24 fps -> 25 fps".
+  const consecutiveRollover = Boolean(
+    st.prev &&
+      prevLastAt > 0 &&
+      now >= prevLastAt &&
+      now - prevLastAt < 400 &&
+      fr.f <= 2 &&
+      st.prev.f >= 23,
+  );
+  let confirmedNominal: number | null = peakF >= 29 ? 30 : null;
+  if (!confirmedNominal && consecutiveRollover && st.prev) {
+    if (st.prev.f === 24) confirmedNominal = 25;
+    else if (st.prev.f === 23) confirmedNominal = 24;
+  }
+  if (!confirmedNominal && st.fps) {
+    confirmedNominal = Math.round(st.fps);
+  }
+  const fps = confirmedNominal === 30 && st.df ? 29.97 : confirmedNominal;
   if (fps) {
     st.fps = fps;
     st.fpsLabel = formatRateLabel(fps);
   }
 
-  if (st.prev && nominal && prevLastAt > 0 && now >= prevLastAt && now - prevLastAt < 400) {
-    const toFrames = (x: LtcFrame) => ((x.h * 60 + x.m) * 60 + x.s) * nominal + x.f;
-    const diff = toFrames(fr) - toFrames(st.prev);
-    const wrappedDiff = diff + 86400 * nominal;
-    const isDropSkip = Boolean(
-      st.df &&
-        diff === 3 &&
-        st.prev.s === 59 &&
-        st.prev.f === 29 &&
-        fr.s === 0 &&
-        fr.f === 2 &&
-        fr.m % 10 !== 0,
-    );
-    const isNext = diff === 1 || isDropSkip || wrappedDiff === 1;
-    if (!isNext) {
+  if (st.prev && prevLastAt > 0 && now >= prevLastAt && now - prevLastAt < 400) {
+    if (confirmedNominal) {
+      const toFrames = (x: LtcFrame) => ((x.h * 60 + x.m) * 60 + x.s) * confirmedNominal + x.f;
+      const diff = toFrames(fr) - toFrames(st.prev);
+      const wrappedDiff = diff + 86400 * confirmedNominal;
+      const isDropSkip = Boolean(
+        st.df &&
+          diff === 3 &&
+          st.prev.s === 59 &&
+          st.prev.f === 29 &&
+          fr.s === 0 &&
+          fr.f === 2 &&
+          fr.m % 10 !== 0,
+      );
+      const isNext = diff === 1 || isDropSkip || wrappedDiff === 1;
+      if (!isNext) {
+        pushJump(st.jumps, `${formatTc(st.prev)} -> ${formatTc(fr)}`);
+      }
+    } else if (fr.h === st.prev.h && fr.m === st.prev.m && fr.s === st.prev.s && fr.f !== st.prev.f + 1) {
       pushJump(st.jumps, `${formatTc(st.prev)} -> ${formatTc(fr)}`);
     }
   }
@@ -224,19 +247,62 @@ export class TimecodeManager {
   private ltcStartSeq = 0;
   private liveListeners = new Set<() => void>();
   private liveRafId: number | null = null;
+  private dropoutTimer: ReturnType<typeof setTimeout> | null = null;
 
   public subscribeLive(listener: () => void): () => void {
     this.liveListeners.add(listener);
+    this.armDropoutTimer();
     return () => {
       this.liveListeners.delete(listener);
-      if (this.liveListeners.size === 0 && this.liveRafId !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(this.liveRafId);
-        this.liveRafId = null;
+      if (this.liveListeners.size === 0) {
+        if (this.liveRafId !== null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(this.liveRafId);
+          this.liveRafId = null;
+        }
+        if (this.dropoutTimer !== null) {
+          clearTimeout(this.dropoutTimer);
+          this.dropoutTimer = null;
+        }
       }
     };
   }
 
+  private armDropoutTimer(): void {
+    if (this.dropoutTimer !== null) {
+      clearTimeout(this.dropoutTimer);
+      this.dropoutTimer = null;
+    }
+    if (this.liveListeners.size === 0 || typeof setTimeout !== 'function') return;
+    const nowPerf = performance.now();
+    let earliestAt = Infinity;
+    for (const st of this.mtcMap.values()) {
+      if (st.running && st.lastAt + 705 > nowPerf) {
+        earliestAt = Math.min(earliestAt, st.lastAt + 705);
+      }
+    }
+    if (this.ltcState) {
+      if (this.ltcState.running && this.ltcState.lastAt + 705 > nowPerf) {
+        earliestAt = Math.min(earliestAt, this.ltcState.lastAt + 705);
+      }
+      if (this.ltcState.lastLevelAt > 0 && this.ltcState.lastLevelAt + 1505 > nowPerf) {
+        earliestAt = Math.min(earliestAt, this.ltcState.lastLevelAt + 1505);
+      }
+    }
+    for (const a of this.artTcMap.values()) {
+      if (a.lastPerf + 3005 > nowPerf) {
+        earliestAt = Math.min(earliestAt, a.lastPerf + 3005);
+      }
+    }
+    if (!Number.isFinite(earliestAt)) return;
+    const delay = Math.max(16, Math.ceil(earliestAt - nowPerf));
+    this.dropoutTimer = setTimeout(() => {
+      this.dropoutTimer = null;
+      this.scheduleLiveNotify();
+    }, delay);
+  }
+
   private scheduleLiveNotify(): void {
+    this.armDropoutTimer();
     if (this.liveListeners.size === 0 || this.liveRafId !== null) return;
     if (typeof requestAnimationFrame === 'function') {
       this.liveRafId = requestAnimationFrame(() => {
@@ -444,6 +510,7 @@ export class TimecodeManager {
         f: data[8] & 0x1f,
       };
       const nominal = Math.round(fps);
+      if (t.f >= nominal || t.s >= 60 || t.m >= 60 || t.h >= 24) return;
       st.gotMask = 0;
       st.fromSysEx = true;
       st.seen = true;
@@ -467,30 +534,41 @@ export class TimecodeManager {
 
     const piece = (data[1] >> 4) & 0x07;
     const val = data[1] & 0x0f;
+    // Start a clean 8-piece cycle on piece 0 or if a piece repeats after dropped quarter-frames.
+    if (piece === 0 || (st.gotMask & (1 << piece)) !== 0) {
+      st.gotMask = 0;
+    }
     st.qf[piece] = val;
     st.gotMask |= 1 << piece;
     st.seen = true;
     st.lastAt = now;
     st.lastQfAt = now;
-    if (st.gotMask === 0xff || st.tc === null) {
-      if (st.gotMask === 0xff) st.running = true;
-    }
 
-    if (piece === 3 && st.gotMask === 0xff && st.tc && st.fps) {
+    if (
+      piece === 3 &&
+      (st.gotMask & 0x0f) === 0x0f &&
+      st.prevTotal !== null &&
+      (st.displayTc || st.tc) &&
+      st.fps
+    ) {
       st.running = true;
-      st.displayTc = addOneFrame(st.tc, st.fps);
+      st.displayTc = addOneFrame(st.displayTc || st.tc!, st.fps);
       this.scheduleLiveNotify();
-    } else if (piece === 7 && st.gotMask === 0xff) {
-      st.running = true;
+    } else if (piece === 7) {
+      const complete = st.gotMask === 0xff;
+      st.gotMask = 0;
+      if (!complete) return;
       const rateIdx = (st.qf[7] >> 1) & 3;
       const fps = MTC_RATES[rateIdx];
       const t = {
-        f: st.qf[0] | (st.qf[1] << 4),
-        s: st.qf[2] | (st.qf[3] << 4),
-        m: st.qf[4] | (st.qf[5] << 4),
-        h: st.qf[6] | ((st.qf[7] & 1) << 4),
+        f: st.qf[0] | ((st.qf[1] & 0x01) << 4),
+        s: st.qf[2] | ((st.qf[3] & 0x03) << 4),
+        m: st.qf[4] | ((st.qf[5] & 0x03) << 4),
+        h: st.qf[6] | ((st.qf[7] & 0x01) << 4),
       };
       const nominal = Math.round(fps);
+      if (t.f >= nominal || t.s >= 60 || t.m >= 60 || t.h >= 24) return;
+      st.running = true;
       const total = ((t.h * 60 + t.m) * 60 + t.s) * nominal + t.f;
 
       if (st.prevTotal !== null && now - st.prevAt < 400) {
@@ -507,7 +585,8 @@ export class TimecodeManager {
       st.prevTotal = total;
       st.prevAt = now;
       st.tc = t;
-      st.displayTc = t;
+      // MTC transmits 8 quarter-frames over 2 frames: when piece 7 finishes, live time is T + 2 frames.
+      st.displayTc = addOneFrame(addOneFrame(t, fps), fps);
       this.scheduleLiveNotify();
     }
   }
@@ -646,7 +725,12 @@ export class TimecodeManager {
     }
 
     node.onprocessorerror = () => {
-      st.running = false;
+      if (this.ltcState === st) {
+        st.running = false;
+        st.level = 0;
+        st.lastLevelAt = 0;
+        this.scheduleLiveNotify();
+      }
     };
 
     node.port.onmessage = (ev: MessageEvent<{ type: string; rms?: number; frame?: LtcFrame }>) => {

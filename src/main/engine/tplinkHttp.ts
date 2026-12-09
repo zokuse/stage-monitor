@@ -36,15 +36,16 @@ function parseJsNumberArray(body: string, name: string): number[] | null {
   if (!m) return null;
   const inner = (m[1] ?? m[2] ?? '').trim();
   if (!inner) return [];
-  return inner
-    .split(',')
-    .map((tok) => {
-      const clean = tok.replace(/['"\s]/g, '');
-      if (!clean) return NaN;
-      const n = Number(clean);
-      return Number.isFinite(n) ? n : NaN;
-    })
-    .filter((n) => !Number.isNaN(n));
+  const tokens = inner.split(',');
+  if (tokens.length > 0 && tokens[tokens.length - 1].trim() === '') {
+    tokens.pop();
+  }
+  return tokens.map((tok) => {
+    const clean = tok.replace(/['"\s]/g, '');
+    if (!clean) return 0;
+    const n = Number(clean);
+    return Number.isFinite(n) ? n : 0;
+  });
 }
 
 function parseJsMixedArray(body: string, name: string): Array<string | number> | null {
@@ -71,7 +72,7 @@ function parseLinkToken(token: string | number | undefined): { up: boolean; spee
     return NUMERIC_LINK_SPEED[token] ?? { up: token > 0, speed: null };
   }
   const s = String(token ?? '').trim();
-  if (!s || /^(--|down|link\s*down|0)$/i.test(s)) {
+  if (!s || /^(-+|down|link\s*down|disconnected|disabled|off|0)$/i.test(s)) {
     return { up: false, speed: null };
   }
   if (/^\d+$/.test(s)) {
@@ -88,7 +89,12 @@ function parseLinkToken(token: string | number | undefined): { up: boolean; spee
 
 export function isTpLinkLoginWall(html: string): boolean {
   if (!html) return true;
-  if (/logon\.cgi|var\s+logonInfo|id=["']?pwd["']?|name=["']?password["']?/i.test(html) && !/link_status|pkts\s*(?:=|:)/i.test(html)) {
+  if (
+    /logon\.cgi|logon\.htm|logonrpm|var\s+logonInfo|(?:top|parent)\.location|id=["']?pwd["']?|name=["']?password["']?/i.test(
+      html,
+    ) &&
+    !/link_status|pkts\s*(?:=|:)/i.test(html)
+  ) {
     return true;
   }
   return false;
@@ -110,6 +116,7 @@ export function parseTpLinkPortStatsHtml(html: string): { ports: SwitchPortState
       linkArr = candidate;
     }
   }
+  if (!linkArr) return null;
   const maxMatch = /(?:\bvar\s+)?\bmax_port_num\s*(?:=|:)\s*(\d+)/i.exec(html);
 
   let portCount = maxMatch ? Number(maxMatch[1]) : 0;
@@ -170,8 +177,10 @@ function requestHttp(
         port: 80,
         method,
         path,
+        agent: false,
         timeout: REQUEST_TIMEOUT_MS,
         headers: {
+          Connection: 'close',
           Referer: `http://${ip}/`,
           Origin: `http://${ip}`,
           ...(options?.cookie ? { Cookie: options.cookie } : {}),

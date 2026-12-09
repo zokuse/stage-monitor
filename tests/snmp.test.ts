@@ -232,4 +232,68 @@ describe('SwitchWatcher lifecycle, community fallback & hysteresis', () => {
     `;
     expect(parseTpLinkPortStatsHtml(legendHtml)).toBeNull();
   });
+
+  it('clears busy state on stop() and emits onChange() immediately when setTargets() removes switches', async () => {
+    replyByCommunity.set('slow', { fail: false, delayMs: 80, sysName: 'Slow-SW' });
+    replyByCommunity.set('fast', { fail: false, sysName: 'Fast-SW' });
+    const onChange = vi.fn();
+    const watcher = new SwitchWatcher(onChange, () => {});
+    watcher.start();
+    watcher.setTargets([{ ip: '10.0.0.5', community: 'slow' }]);
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Stop while slow poll is still mid-flight, then immediately restart with fast target
+    watcher.stop();
+    expect((watcher as unknown as { busy: boolean }).busy).toBe(false);
+
+    watcher.start();
+    watcher.setTargets([{ ip: '10.0.0.6', community: 'fast' }]);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(watcher.list().map((s) => s.ip)).toEqual(['10.0.0.6']);
+
+    const callsBeforeRemove = onChange.mock.calls.length;
+    watcher.setTargets([]);
+    expect(onChange.mock.calls.length).toBeGreaterThan(callsBeforeRemove);
+    expect(watcher.list()).toHaveLength(0);
+    watcher.stop();
+  });
+
+  it('preserves TP-Link JS array alignment across empty mid-slots, rejects pkts-only HTML without link array, detects JS login walls, and clears prevSpeed on acknowledgePortDown', async () => {
+    // 1. Mid-array empty token keeps port index alignment instead of shifting later ports down
+    const alignedHtml = `
+      <script>
+        var max_port_num = 4;
+        var state = [1, 1, 1, 1];
+        var link_info = [6, 0, 5, 6];
+        var pkts = [10, 0, , 0, 20, 1, 30, 0, 40, 2, 50, 0, 60, 0, 70, 0, ];
+      </script>
+    `;
+    const parsed = parseTpLinkPortStatsHtml(alignedHtml);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.ports).toHaveLength(4);
+    expect(parsed!.ports[0].inErrors).toBe(0);
+    expect(parsed!.ports[1].inErrors).toBe(1);
+    expect(parsed!.ports[2].inErrors).toBe(2);
+    expect(parsed!.ports[1].up).toBe(false);
+
+    // 2. HTML with pkts but no link_status/link_info must return null (not false all-down)
+    expect(parseTpLinkPortStatsHtml('<script>var pkts=[1,0,2,0];</script>')).toBeNull();
+
+    // 3. JS login wall redirect triggers auth re-login
+    expect(isTpLinkLoginWall('<html><script>top.location="logon.htm";</script></html>')).toBe(true);
+
+    // 4. acknowledgePortDown clears both downSince and prevSpeed
+    replyByCommunity.set('ack-spd', { sysName: 'SW', fail: false, portUp: true });
+    const watcher = new SwitchWatcher(() => {}, () => {});
+    watcher.start();
+    watcher.setTargets([{ ip: '10.0.0.12', community: 'ack-spd' }]);
+    await new Promise((r) => setTimeout(r, 25));
+    replyByCommunity.set('ack-spd', { sysName: 'SW', fail: false, portUp: false });
+    await watcher.poll(true);
+    expect(watcher.list()[0]?.ports[0]?.prevSpeed).toBe(1000);
+    expect(watcher.acknowledgePortDown('10.0.0.12', 1)).toBe(true);
+    expect(watcher.list()[0]?.ports[0]?.downSince).toBeNull();
+    expect(watcher.list()[0]?.ports[0]?.prevSpeed).toBeNull();
+    watcher.stop();
+  });
 });

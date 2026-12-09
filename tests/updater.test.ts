@@ -151,4 +151,57 @@ describe('updater', () => {
     expect(manualState.error).toContain('ERR_INTERNET_DISCONNECTED');
     expect(onErrorLog).toHaveBeenCalled();
   });
+
+  it('decodes release note HTML entities, avoids checking deadlock, preserves downloaded state, and detaches listeners on dispose', async () => {
+    expect(formatReleaseNotes('<p>Fix &amp; &quot;Art-Net&quot; &lt;U0&gt;&#39;s&nbsp;bug</p>')).toBe(
+      'Fix & "Art-Net" <U0>\'s bug',
+    );
+
+    const fake = new FakeUpdater();
+    const onState = vi.fn();
+    const mgr = new AppUpdaterManager({
+      currentVersion: '1.0.0',
+      isPackaged: true,
+      onState,
+      onBeforeInstall: async () => {},
+      isShowMode: () => false,
+      updater: fake,
+    });
+
+    // When checkForUpdates resolves null without terminal event, must NOT deadlock in checking
+    await mgr.check(true);
+    expect(mgr.getState().status).toBe('not-available');
+    await mgr.check(false);
+    expect(mgr.getState().status).toBe('idle');
+
+    // Re-checking after download completes must preserve 'downloaded' status
+    fake.emit('update-available', { version: '2.0.0' });
+    await mgr.download();
+    fake.emit('update-downloaded', { version: '2.0.0' });
+    expect((await mgr.check(true)).status).toBe('downloaded');
+
+    // Download error only triggers one error state emission after event+reject
+    const fake2 = new FakeUpdater();
+    const onState2 = vi.fn();
+    const mgr2 = new AppUpdaterManager({
+      currentVersion: '1.0.0',
+      isPackaged: true,
+      onState: onState2,
+      onErrorLog: () => {},
+      onBeforeInstall: async () => {},
+      isShowMode: () => false,
+      updater: fake2,
+    });
+    fake2.emit('update-available', { version: '2.0.0' });
+    onState2.mockClear();
+    fake2.nextDownloadError = new Error('HTTP 500');
+    expect(await mgr2.download()).toBe(false);
+    const errorEmissions = onState2.mock.calls.filter((c) => c[0]?.status === 'error');
+    expect(errorEmissions).toHaveLength(1);
+
+    mgr.dispose();
+    mgr2.dispose();
+    expect(fake.listenerCount('update-available')).toBe(0);
+    expect(fake2.listenerCount('error')).toBe(0);
+  });
 });

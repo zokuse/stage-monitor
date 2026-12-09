@@ -1,5 +1,6 @@
-import { partitionDismissibleFindings } from '../shared/alerts';
-import type { MonitorSnapshot, ShowLayout } from '../shared/types';
+import { classifyProtocolListener, partitionDismissibleFindings } from '../shared/alerts';
+import { evaluateBaselineDiff, evaluateRackIssues } from '../shared/layoutDiagnostics';
+import type { DiagnosticFinding, MonitorSnapshot, ShowLayout } from '../shared/types';
 
 function escapeHtml(value: unknown): string {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => {
@@ -38,22 +39,27 @@ function resolveEndpointName(id: string, snap: MonitorSnapshot, layout?: ShowLay
 }
 
 function formatProtocolStatus(pr: MonitorSnapshot['protocols'][number]): string {
-  const errText = pr.errors.join('; ');
-  if (!pr.listening && errText) {
-    return /busy|use|eaddrinuse/i.test(errText) ? `IN USE (${errText})` : `BLOCKED (${errText})`;
+  const c = classifyProtocolListener(pr);
+  if (c.state === 'busy' || c.state === 'error') {
+    return `${c.label} (${pr.errors.join('; ')})`;
   }
-  if (pr.age !== null && pr.age < 3000) {
-    return `ACTIVE (${pr.rate}/s)`;
-  }
-  if (pr.total > 0) {
-    return `SEEN (${pr.total} packets)`;
-  }
-  return 'LISTENING';
+  if (c.state === 'active') return `ACTIVE (${pr.rate}/s)`;
+  if (c.state === 'idle') return `SEEN (${pr.total} packets)`;
+  return c.label;
+}
+
+function collectReportFindings(snap: MonitorSnapshot, layout?: ShowLayout): DiagnosticFinding[] {
+  if (!layout) return snap.findings;
+  return [
+    ...snap.findings,
+    ...evaluateRackIssues(snap, layout),
+    ...evaluateBaselineDiff(snap, layout.baseline),
+  ];
 }
 
 export function buildTextReport(snap: MonitorSnapshot, layout?: ShowLayout): string {
   const { active: activeFindings, dismissed: dismissedFindings, overallSeverity } =
-    partitionDismissibleFindings(snap.findings, layout?.dismissedWarnings);
+    partitionDismissibleFindings(collectReportFindings(snap, layout), layout?.dismissedWarnings);
   const lines: string[] = [];
   lines.push('StageMonitor — Pre-Show & Live Network Report');
   lines.push(`Generated: ${formatDate(snap.now)}`);
@@ -168,7 +174,10 @@ export function buildTextReport(snap: MonitorSnapshot, layout?: ShowLayout): str
           .join(', ');
         const outs = layout.cables
           .filter((c) => c.fromId === u.id)
-          .map((c) => `${c.fromPort ? `P${c.fromPort} -> ` : ''}${resolveEndpointName(c.toId, snap, layout)}`)
+          .map(
+            (c) =>
+              `${c.fromPort ? `P${c.fromPort} -> ` : ''}${resolveEndpointName(c.toId, snap, layout)}${c.toPort ? ` P${c.toPort}` : ''}`,
+          )
           .join(', ');
         lines.push(
           `  ${idx + 1}U | ${u.name} (${u.type}${u.linkedIp ? ` · ${u.linkedIp}` : ''}) | Fed by: ${fedBy || '-'} | Outs: ${outs || '-'}`,
@@ -180,7 +189,8 @@ export function buildTextReport(snap: MonitorSnapshot, layout?: ShowLayout): str
       for (const c of layout.cables) {
         const from = resolveEndpointName(c.fromId, snap, layout) + (c.fromPort ? ` P${c.fromPort}` : '');
         const to = resolveEndpointName(c.toId, snap, layout) + (c.toPort ? ` P${c.toPort}` : '');
-        lines.push(`  [${c.signal.toUpperCase()}] ${from} -> ${to}${c.label ? ` (${c.label})` : ''}`);
+        const sig = String(c?.signal || 'network').toUpperCase();
+        lines.push(`  [${sig}] ${from} -> ${to}${c.label ? ` (${c.label})` : ''}`);
       }
     }
   }
@@ -190,7 +200,7 @@ export function buildTextReport(snap: MonitorSnapshot, layout?: ShowLayout): str
 
 export function buildPdfHtmlReport(snap: MonitorSnapshot, layout?: ShowLayout): string {
   const { active: activeFindings, dismissed: dismissedFindings, overallSeverity } =
-    partitionDismissibleFindings(snap.findings, layout?.dismissedWarnings);
+    partitionDismissibleFindings(collectReportFindings(snap, layout), layout?.dismissedWarnings);
   const statusColor: Record<string, string> = {
     ok: '#15803d',
     info: '#1d4ed8',
@@ -233,6 +243,7 @@ export function buildPdfHtmlReport(snap: MonitorSnapshot, layout?: ShowLayout): 
       <td class="mono">${escapeHtml(d.mac || '—')}</td>
       <td>${escapeHtml(d.vendor || 'Unknown')}</td>
       <td>${d.online && !d.danteOffline ? '<span class="st-ok">Online</span>' : '<span class="st-bad">Offline</span>'}</td>
+      <td class="mono">${escapeHtml(d.latencyMs !== null ? `${d.latencyMs} ms` : '—')}</td>
       <td>${d.onAnyAdapterSubnet ? 'Yes' : '<span class="st-warn">Off-subnet</span>'}</td>
     </tr>`,
     )
@@ -241,13 +252,51 @@ export function buildPdfHtmlReport(snap: MonitorSnapshot, layout?: ShowLayout): 
   const lightingRows = [
     ...snap.artnetFlows.map(
       (f) =>
-        `<tr><td>Art-Net</td><td class="mono">U${f.universe}</td><td>${escapeHtml(f.src)}</td><td>${f.rate} Hz</td><td>${f.active ? 'Active' : 'Stopped'}</td></tr>`,
+        `<tr><td>Art-Net</td><td class="mono">U${escapeHtml(f.universe)}</td><td>${escapeHtml(f.src)}</td><td>${escapeHtml(f.rate)} Hz</td><td>${f.active ? 'Active' : 'Stopped'}</td></tr>`,
     ),
     ...snap.sacnFlows.map(
       (f) =>
-        `<tr><td>sACN</td><td class="mono">U${f.universe}</td><td>${escapeHtml(f.name || f.src)} (prio ${f.priority})</td><td>${f.rate} Hz</td><td>${f.active ? 'Active' : 'Stopped'}</td></tr>`,
+        `<tr><td>sACN</td><td class="mono">U${escapeHtml(f.universe)}</td><td>${escapeHtml(f.name || f.src)} (prio ${escapeHtml(f.priority)})</td><td>${escapeHtml(f.rate)} Hz</td><td>${f.active ? 'Active' : 'Stopped'}</td></tr>`,
     ),
   ].join('');
+
+  const soundRows = [
+    ...snap.ptpClocks.map(
+      (c) =>
+        `<tr><td>PTPv${escapeHtml(c.version)} (${escapeHtml(c.domain)})</td><td>${escapeHtml(c.src)}</td><td>${c.stopped ? '<span class="st-bad">Stopped</span>' : '<span class="st-ok">Active</span>'}</td></tr>`,
+    ),
+    ...snap.sapStreams.map(
+      (s) =>
+        `<tr><td>SAP Stream</td><td>${escapeHtml(s.origin)} · ${escapeHtml(s.name)}</td><td class="mono">${escapeHtml(s.group || '—')}:${escapeHtml(s.port || '—')}</td></tr>`,
+    ),
+  ].join('');
+
+  const tcRows = [
+    ...snap.timecode.mtc.map(
+      (m) =>
+        `<tr><td>MTC</td><td>${escapeHtml(m.name)}</td><td class="mono">${m.running ? escapeHtml(`${m.tc || ''} (${m.fpsLabel || ''})`) : 'Stopped'}</td></tr>`,
+    ),
+    ...(snap.timecode.ltc
+      ? [
+          `<tr><td>LTC</td><td>${escapeHtml(snap.timecode.ltc.deviceLabel)}</td><td class="mono">${snap.timecode.ltc.running ? escapeHtml(`${snap.timecode.ltc.tc || ''} (${snap.timecode.ltc.fpsLabel || ''})`) : 'No lock'}</td></tr>`,
+        ]
+      : []),
+    ...snap.artTimecode.map(
+      (a) =>
+        `<tr><td>Art-Net TC</td><td>${escapeHtml(a.src)}</td><td class="mono">${escapeHtml(`${a.tc} (${a.fps} fps)`)}</td></tr>`,
+    ),
+  ].join('');
+
+  const switchRows = snap.switches
+    .map((sw) => {
+      const upCount = sw.ports.filter((p) => p.up).length;
+      const errList = sw.ports.filter((p) => p.errorsRising).map((p) => `P${p.n}`);
+      const statusHtml = sw.ok
+        ? `<span class="st-ok">${upCount}/${sw.ports.length} up</span>${sw.stale ? ' (stale)' : ''}${errList.length ? ` · CRC rising: ${escapeHtml(errList.join(', '))}` : ''}`
+        : `<span class="st-bad">${escapeHtml(sw.error || 'Offline')}</span>`;
+      return `<tr><td><strong>${escapeHtml(sw.name || sw.ip)}</strong></td><td class="mono">${escapeHtml(sw.ip)}</td><td>${statusHtml}</td></tr>`;
+    })
+    .join('');
 
   const listenerRows = snap.protocols
     .map(
@@ -277,7 +326,7 @@ export function buildPdfHtmlReport(snap: MonitorSnapshot, layout?: ShowLayout): 
               .filter((c) => c.fromId === u.id)
               .map(
                 (c) =>
-                  `${c.fromPort ? `P${c.fromPort} → ` : ''}${resolveEndpointName(c.toId, snap, layout)}`,
+                  `${c.fromPort ? `P${c.fromPort} → ` : ''}${resolveEndpointName(c.toId, snap, layout)}${c.toPort ? ` P${c.toPort}` : ''}`,
               )
               .join(' · ');
             return `<tr>
@@ -289,7 +338,7 @@ export function buildPdfHtmlReport(snap: MonitorSnapshot, layout?: ShowLayout): 
             </tr>`;
           })
           .join('');
-        return `<h3>${escapeHtml(r.name)} (${r.size}U)</h3>
+        return `<h3>${escapeHtml(r.name)} (${escapeHtml(r.size)}U)</h3>
           <table><thead><tr><th>U</th><th>Unit</th><th>Type</th><th>Fed By</th><th>Outputs / Cables</th></tr></thead><tbody>${rows}</tbody></table>`;
       })
       .join('');
@@ -300,7 +349,8 @@ export function buildPdfHtmlReport(snap: MonitorSnapshot, layout?: ShowLayout): 
           resolveEndpointName(c.fromId, snap, layout) + (c.fromPort ? ` P${c.fromPort}` : '');
         const to =
           resolveEndpointName(c.toId, snap, layout) + (c.toPort ? ` P${c.toPort}` : '');
-        return `<tr><td>${escapeHtml(c.signal.toUpperCase())}</td><td>${escapeHtml(from)}</td><td>${escapeHtml(to)}</td><td>${escapeHtml(c.label || '—')}</td></tr>`;
+        const sig = String(c?.signal || 'network').toUpperCase();
+        return `<tr><td>${escapeHtml(sig)}</td><td>${escapeHtml(from)}</td><td>${escapeHtml(to)}</td><td>${escapeHtml(c.label || '—')}</td></tr>`;
       })
       .join('');
 
@@ -349,7 +399,7 @@ export function buildPdfHtmlReport(snap: MonitorSnapshot, layout?: ShowLayout): 
   <h1>StageMonitor — Pre-Show &amp; Live Network Report</h1>
   <div class="meta">
     Generated: ${escapeHtml(formatDate(snap.now))}
-    ${snap.iface ? ` · Adapter: ${escapeHtml(snap.iface.label)} (${escapeHtml(snap.iface.address)}/${snap.iface.prefix})` : ''}
+    ${snap.iface ? ` · Adapter: ${escapeHtml(snap.iface.label)} (${escapeHtml(snap.iface.address)}/${snap.iface.prefix})${snap.adapterOffline ? ' <span class="st-bad">[LINK LOST]</span>' : ''}` : ''}
     ${snap.scan ? ` · Swept: ${escapeHtml(snap.scan.scannedRanges.join(', '))}` : ''}
   </div>
   <div class="banner">Overall Readiness: ${escapeHtml(overallSeverity.toUpperCase())}</div>
@@ -357,13 +407,31 @@ export function buildPdfHtmlReport(snap: MonitorSnapshot, layout?: ShowLayout): 
   ${findingHtml}
   <h2>Discovered Devices (${snap.devices.length})</h2>
   <table>
-    <thead><tr><th>IP</th><th>Name</th><th>Dept</th><th>MAC</th><th>Vendor</th><th>Status</th><th>Subnet</th></tr></thead>
+    <thead><tr><th>IP</th><th>Name</th><th>Dept</th><th>MAC</th><th>Vendor</th><th>Status</th><th>Latency</th><th>Subnet</th></tr></thead>
     <tbody>${deviceRows}</tbody>
   </table>
   ${
     lightingRows
       ? `<h2>Lighting Universes</h2>
   <table><thead><tr><th>Protocol</th><th>Universe</th><th>Source</th><th>Rate</th><th>State</th></tr></thead><tbody>${lightingRows}</tbody></table>`
+      : ''
+  }
+  ${
+    soundRows
+      ? `<h2>Sound &amp; PTP Clocks</h2>
+  <table><thead><tr><th>Clock / Stream</th><th>Origin</th><th>Details / Status</th></tr></thead><tbody>${soundRows}</tbody></table>`
+      : ''
+  }
+  ${
+    tcRows
+      ? `<h2>Timecode</h2>
+  <table><thead><tr><th>Format</th><th>Source</th><th>State</th></tr></thead><tbody>${tcRows}</tbody></table>`
+      : ''
+  }
+  ${
+    switchRows
+      ? `<h2>Managed Switches</h2>
+  <table><thead><tr><th>Switch</th><th>IP</th><th>Status</th></tr></thead><tbody>${switchRows}</tbody></table>`
       : ''
   }
   <h2>Protocol Listeners</h2>

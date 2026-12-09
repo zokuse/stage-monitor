@@ -1,5 +1,6 @@
 let audioCtx: AudioContext | null = null;
-let lastChimeAt = 0;
+let lastWarnChimeAt = 0;
+let lastProblemChimeAt = 0;
 
 function ensureAudioContext(): AudioContext | null {
   try {
@@ -25,8 +26,10 @@ export function unlockAlertAudio(): void {
 
 export function playAlertChime(severity: 'problem' | 'warn', force = false): void {
   const nowMs = Date.now();
-  if (!force && nowMs - lastChimeAt < 4000) return;
-  lastChimeAt = nowMs;
+  const prevAt = severity === 'problem' ? lastProblemChimeAt : lastWarnChimeAt;
+  if (!force && nowMs - prevAt < 4000) return;
+  if (severity === 'problem') lastProblemChimeAt = nowMs;
+  else lastWarnChimeAt = nowMs;
 
   try {
     const ctx = ensureAudioContext();

@@ -157,7 +157,7 @@ export const RackFaceplate: React.FC<RackFaceplateProps> = React.memo(({
               telemetryLive && swState && swState.ports.length > 0
                 ? swState.ports.length
                 : unit.ports || modelDef?.ports || 0;
-            const sfpCount = unit.type === 'switch' ? modelDef?.sfpCount || 0 : 0;
+            const sfpCount = unit.type === 'switch' ? Math.min(totalPorts, modelDef?.sfpCount || 0) : 0;
             const copperCount = Math.max(0, totalPorts - sfpCount);
 
             const renderPort = (portNum: number, idx: number, isSfp: boolean) => {

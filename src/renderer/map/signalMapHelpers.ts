@@ -1,18 +1,31 @@
+import {
+  captureBaseline,
+  evaluateBaselineDiff,
+  evaluateCableStatus,
+  evaluateRackIssues,
+  isSwitchTelemetryLive,
+} from '../../shared/layoutDiagnostics';
 import type {
   CableLayout,
   CableSignal,
   Department,
   DeviceKind,
-  DiagnosticFinding,
   DiagnosticSeverity,
   DiscoveredDevice,
   MonitorSnapshot,
   RackLayout,
   RackUnit,
   RackUnitType,
-  ShowBaseline,
   ShowLayout,
 } from '../../shared/types';
+
+export {
+  captureBaseline,
+  evaluateBaselineDiff,
+  evaluateCableStatus,
+  evaluateRackIssues,
+  isSwitchTelemetryLive,
+};
 
 export const CARD_W = 228;
 export const CARD_H = 104;
@@ -161,15 +174,17 @@ export function buildMapCards(snap: MonitorSnapshot, layout?: ShowLayout): MapCa
     const artTc = snap.artTimecode.find((a) => a.src === d.ip);
     const artTcActive = Boolean(artTc && artTc.age < 3000);
 
+    const nodeLive = !snap.adapterOffline && isDeviceLinkAlive(d.ip, snap, layout);
     const dmxPorts: DmxPortBadge[] | undefined = d.artnet
       ? d.artnet.ports
-          .filter((p) => p.canOutput)
-          .map((p, idx) => ({
-            port: idx + 1,
+          .map((p, idx) => ({ p, portNum: idx + 1 }))
+          .filter(({ p }) => p.canOutput)
+          .map(({ p, portNum }) => ({
+            port: portNum,
             universe: p.outUniverse,
-            active: p.outputActive,
-            ...(p.outputDropped ? { dropped: true } : {}),
-            merging: p.merging,
+            active: nodeLive && p.outputActive,
+            ...(nodeLive && p.outputDropped ? { dropped: true } : {}),
+            merging: nodeLive && p.merging,
           }))
       : undefined;
 
@@ -220,14 +235,19 @@ export function buildMapCards(snap: MonitorSnapshot, layout?: ShowLayout): MapCa
         ? `Art-Net TC ${artTc.tc} · ${artTc.fps} fps`
         : 'Art-Net TC stopped';
     } else if (d.artnet) {
-      const merging = d.artnet.ports.some((p) => p.merging);
-      const droppedCount = d.artnet.ports.filter((p) => p.outputDropped).length;
-      if (droppedCount > 0) {
+      if (!nodeLive) {
         statusSeverity = 'warn';
-        statusText = `${droppedCount} port DMX drop`;
+        statusText = 'Link down';
       } else {
-        statusSeverity = merging ? 'warn' : 'ok';
-        statusText = merging ? 'Merging DMX' : `Art-Net ${d.artnet.style}`;
+        const merging = d.artnet.ports.some((p) => p.merging);
+        const droppedCount = d.artnet.ports.filter((p) => p.outputDropped).length;
+        if (droppedCount > 0) {
+          statusSeverity = 'warn';
+          statusText = `${droppedCount} port DMX drop`;
+        } else {
+          statusSeverity = merging ? 'warn' : 'ok';
+          statusText = merging ? 'Merging DMX' : `Art-Net ${d.artnet.style}`;
+        }
       }
     } else if (d.isSelf) {
       statusSeverity = snap.adapterOffline ? 'problem' : 'ok';
@@ -429,8 +449,53 @@ export interface AutoSignalEdge {
   toPort?: number;
   color: string;
   label: string;
+  downLabel?: string;
   active: boolean;
   kind?: 'protocol' | 'snmp';
+}
+
+/**
+ * Returns true only when the host is reachable on an active monitor adapter and
+ * not known to be disconnected on every switch port wired to it in the Signal Map.
+ */
+export function isDeviceLinkAlive(
+  ip: string,
+  snap: MonitorSnapshot,
+  layout?: ShowLayout,
+): boolean {
+  if (snap.adapterOffline) return false;
+  const dev = snap.devices.find((d) => d.ip === ip);
+  if (dev && (!dev.online || dev.danteOffline)) return false;
+
+  if (layout && layout.cables.length > 0) {
+    let wiredSwitchPorts = 0;
+    let downSwitchPorts = 0;
+    for (const cable of layout.cables) {
+      if (cable.signal === 'dmx') continue;
+      const fromInfo = resolveEndpointTarget(cable.fromId, snap, layout);
+      const toInfo = resolveEndpointTarget(cable.toId, snap, layout);
+      const touchesFrom = cable.fromId === ip || fromInfo?.device?.ip === ip;
+      const touchesTo = cable.toId === ip || toInfo?.device?.ip === ip;
+      if (!touchesFrom && !touchesTo) continue;
+
+      const peerInfo = touchesFrom ? toInfo : fromInfo;
+      const peerPort = touchesFrom ? cable.toPort : cable.fromPort;
+      if (!peerInfo?.unit || peerInfo.unit.type !== 'switch' || !peerInfo.unit.linkedIp || !peerPort) {
+        continue;
+      }
+      const sw = snap.switches.find((s) => s.ip === peerInfo.unit!.linkedIp);
+      if (!sw || !sw.ok || sw.stale) continue;
+      const portState = sw.ports.find((sp) => sp.n === peerPort) || sw.ports[peerPort - 1];
+      if (!portState) continue;
+      wiredSwitchPorts++;
+      if (!portState.up) downSwitchPorts++;
+    }
+    if (wiredSwitchPorts > 0 && downSwitchPorts === wiredSwitchPorts) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 export function deriveAutoEdges(
@@ -439,22 +504,92 @@ export function deriveAutoEdges(
   layout?: ShowLayout,
 ): AutoSignalEdge[] {
   const colors = layout ? resolveDeptColors(layout) : DEPT_COLORS;
+  const ipToEndpoint = new Map<string, string>();
   const cardIds = new Set(cards.map((c) => c.id));
+  for (const c of cards) {
+    ipToEndpoint.set(c.id, c.id);
+  }
+  if (layout) {
+    for (const r of layout.racks) {
+      for (const u of r.units) {
+        if (u.linkedIp && !ipToEndpoint.has(u.linkedIp)) {
+          ipToEndpoint.set(u.linkedIp, u.id);
+        }
+      }
+    }
+  }
   const edges: AutoSignalEdge[] = [];
 
   const artNodes = snap.devices.filter((d) => d.artnet && d.artnet.ports.length > 0);
-  for (const flow of snap.artnetFlows) {
-    if (!cardIds.has(flow.src)) continue;
+  const sortedArtFlows = [...snap.artnetFlows].sort(
+    (a, b) => a.universe - b.universe || a.src.localeCompare(b.src),
+  );
+  for (const flow of sortedArtFlows) {
+    const fromId = ipToEndpoint.get(flow.src);
+    if (!fromId) continue;
+    const srcAlive = isDeviceLinkAlive(flow.src, snap, layout);
     for (const node of artNodes) {
-      if (node.ip === flow.src || !cardIds.has(node.ip)) continue;
-      if (node.artnet?.ports.some((p) => p.canOutput && p.outUniverse === flow.universe)) {
+      if (node.ip === flow.src) continue;
+      const toId = ipToEndpoint.get(node.ip);
+      if (!toId || fromId === toId) continue;
+      if (
+        node.artnet?.ports.some(
+          (p) => p.canOutput && !p.outputSacn && p.outUniverse === flow.universe,
+        )
+      ) {
+        const nodeAlive = isDeviceLinkAlive(node.ip, snap, layout);
+        const active = flow.active && srcAlive && nodeAlive;
+        const downLabel = !active
+          ? flow.active && srcAlive && !nodeAlive
+            ? `✕ Art-Net U${flow.universe} · no link`
+            : undefined
+          : undefined;
         edges.push({
           id: `auto-art-${flow.src}-${node.ip}-${flow.universe}`,
-          fromId: flow.src,
-          toId: node.ip,
+          fromId,
+          toId,
           color: colors.lighting,
           label: `Art-Net U${flow.universe}`,
-          active: flow.active,
+          ...(downLabel ? { downLabel } : {}),
+          active,
+          kind: 'protocol',
+        });
+      }
+    }
+  }
+
+  const sortedSacnFlows = [...snap.sacnFlows].sort(
+    (a, b) => a.universe - b.universe || a.src.localeCompare(b.src),
+  );
+  for (const flow of sortedSacnFlows) {
+    if (flow.terminated) continue;
+    const fromId = ipToEndpoint.get(flow.src);
+    if (!fromId) continue;
+    const srcAlive = isDeviceLinkAlive(flow.src, snap, layout);
+    for (const node of artNodes) {
+      if (node.ip === flow.src) continue;
+      const toId = ipToEndpoint.get(node.ip);
+      if (!toId || fromId === toId) continue;
+      if (
+        node.artnet?.ports.some(
+          (p) => p.canOutput && p.outputSacn && p.outUniverse === flow.universe,
+        )
+      ) {
+        const nodeAlive = isDeviceLinkAlive(node.ip, snap, layout);
+        const active = flow.active && srcAlive && nodeAlive;
+        const downLabel = !active
+          ? flow.active && srcAlive && !nodeAlive
+            ? `✕ sACN U${flow.universe} · no link`
+            : undefined
+          : undefined;
+        edges.push({
+          id: `auto-sacn-${flow.src}-${node.ip}-${flow.universe}`,
+          fromId,
+          toId,
+          color: colors.lighting,
+          label: `sACN U${flow.universe}`,
+          ...(downLabel ? { downLabel } : {}),
+          active,
           kind: 'protocol',
         });
       }
@@ -462,33 +597,48 @@ export function deriveAutoEdges(
   }
 
   const ptpLeader = snap.ptpClocks.find((c) => c.version === 1 && !c.stopped);
-  if (ptpLeader && cardIds.has(ptpLeader.src)) {
-    for (const d of snap.devices) {
-      if (d.dante && d.ip !== ptpLeader.src && cardIds.has(d.ip)) {
-        edges.push({
-          id: `auto-ptp-${ptpLeader.src}-${d.ip}`,
-          fromId: ptpLeader.src,
-          toId: d.ip,
-          color: colors.sound,
-          label: 'Dante Clock',
-          active: true,
-          kind: 'protocol',
-        });
+  if (ptpLeader) {
+    const leaderId = ipToEndpoint.get(ptpLeader.src);
+    if (leaderId) {
+      const leaderAlive = isDeviceLinkAlive(ptpLeader.src, snap, layout);
+      for (const d of snap.devices) {
+        if (d.dante && d.ip !== ptpLeader.src) {
+          const toId = ipToEndpoint.get(d.ip);
+          if (!toId || leaderId === toId) continue;
+          const danteAlive = leaderAlive && isDeviceLinkAlive(d.ip, snap, layout);
+          edges.push({
+            id: `auto-ptp-${ptpLeader.src}-${d.ip}`,
+            fromId: leaderId,
+            toId,
+            color: colors.sound,
+            label: 'Dante Clock',
+            ...(!danteAlive ? { downLabel: '✕ Dante Clock · no link' } : {}),
+            active: danteAlive,
+            kind: 'protocol',
+          });
+        }
       }
     }
   }
 
   const selfCard = cards.find((c) => c.isSelf);
   if (selfCard) {
-    for (const osc of snap.oscFlows) {
-      if (osc.src !== selfCard.id && cardIds.has(osc.src)) {
+    const selfAlive = isDeviceLinkAlive(selfCard.id, snap, layout);
+    const sortedOsc = [...snap.oscFlows].sort(
+      (a, b) => a.port - b.port || a.src.localeCompare(b.src),
+    );
+    for (const osc of sortedOsc) {
+      const fromId = ipToEndpoint.get(osc.src);
+      if (osc.src !== selfCard.id && fromId && fromId !== selfCard.id) {
+        const oscAlive =
+          osc.active && selfAlive && isDeviceLinkAlive(osc.src, snap, layout);
         edges.push({
           id: `auto-osc-${osc.src}-${osc.port}`,
-          fromId: osc.src,
+          fromId,
           toId: selfCard.id,
           color: colors.video,
           label: `OSC ${osc.port}`,
-          active: osc.active,
+          active: oscAlive,
           kind: 'protocol',
         });
       }
@@ -496,14 +646,16 @@ export function deriveAutoEdges(
   }
 
   for (const a of snap.artTimecode) {
-    if (cardIds.has(a.src) && cardIds.has(`arttc:${a.src}`)) {
+    const fromId = ipToEndpoint.get(a.src);
+    if (fromId && cardIds.has(`arttc:${a.src}`)) {
+      const tcAlive = a.age < 3000 && isDeviceLinkAlive(a.src, snap, layout);
       edges.push({
         id: `auto-arttc-${a.src}`,
-        fromId: a.src,
+        fromId,
         toId: `arttc:${a.src}`,
         color: colors.timecode,
         label: `Art-Net TC · ${a.fps} fps`,
-        active: a.age < 3000,
+        active: tcAlive,
         kind: 'protocol',
       });
     }
@@ -518,11 +670,23 @@ export function deriveSnmpMacEdges(
   cards: MapCardModel[],
 ): AutoSignalEdge[] {
   const edges: AutoSignalEdge[] = [];
-  const cardIds = new Set(cards.map((c) => c.id));
-  const macToDev = new Map<string, DiscoveredDevice>();
+  const ipToEndpoint = new Map<string, string>();
+  for (const c of cards) {
+    ipToEndpoint.set(c.id, c.id);
+  }
+  for (const r of layout.racks) {
+    for (const u of r.units) {
+      if (u.linkedIp && !ipToEndpoint.has(u.linkedIp)) {
+        ipToEndpoint.set(u.linkedIp, u.id);
+      }
+    }
+  }
+
+  const macToEndpoint = new Map<string, { endpointId: string; dev: DiscoveredDevice }>();
   for (const d of snap.devices) {
-    if (d.mac && cardIds.has(d.ip)) {
-      macToDev.set(d.mac.toLowerCase(), d);
+    const ep = ipToEndpoint.get(d.ip);
+    if (d.mac && ep) {
+      macToEndpoint.set(d.mac.toLowerCase(), { endpointId: ep, dev: d });
     }
   }
 
@@ -530,6 +694,8 @@ export function deriveSnmpMacEdges(
     for (const unit of rack.units) {
       if (unit.type !== 'switch' || !unit.linkedIp) continue;
       const sw = snap.switches.find((s) => s.ip === unit.linkedIp);
+      const linkedDev = snap.devices.find((d) => d.ip === unit.linkedIp);
+      const telemetryLive = isSwitchTelemetryLive(sw, linkedDev, snap.adapterOffline);
       const isTpLinkMonitor = switchModelSupportsHttpPoll(unit.model) || sw?.mode === 'tplink-http';
       const selfCard = cards.find((c) => c.isSelf);
 
@@ -540,13 +706,12 @@ export function deriveSnmpMacEdges(
             (c.toId === unit.id && c.fromId === selfCard.id),
         );
         if (!hasManualSelfLink) {
-          const linkedDev = snap.devices.find((d) => d.ip === unit.linkedIp);
           const pendingProbe = !snap.adapterOffline && !linkedDev && !sw;
           if (!pendingProbe) {
             const linkAlive =
               !snap.adapterOffline &&
-              (Boolean(linkedDev?.online) || Boolean(sw?.ok));
-            const upPorts = sw?.ok ? sw.ports.filter((p) => p.up) : [];
+              (Boolean(linkedDev?.online && !linkedDev.danteOffline) || telemetryLive);
+            const upPorts = telemetryLive && sw ? sw.ports.filter((p) => p.up) : [];
             const singleUpPort = upPorts.length === 1 ? upPorts[0] : undefined;
             const speedLabel = singleUpPort?.speed
               ? singleUpPort.speed >= 1000
@@ -576,14 +741,17 @@ export function deriveSnmpMacEdges(
         }
       }
 
-      if (!sw || !sw.ok) continue;
+      if (!sw || !telemetryLive) continue;
 
       for (const port of sw.ports) {
         // Skip trunk/uplink ports with >6 learned MACs to keep the map uncluttered
         if (!port.up || port.macs.length === 0 || port.macs.length > 6) continue;
         for (const mac of port.macs) {
-          const dev = macToDev.get(mac.toLowerCase());
-          if (!dev || dev.ip === unit.linkedIp) continue;
+          const match = macToEndpoint.get(mac.toLowerCase());
+          if (!match) continue;
+          const { endpointId, dev } = match;
+          if (dev.ip === unit.linkedIp || endpointId === unit.id) continue;
+          if (!dev.online || dev.danteOffline) continue;
           const speedLabel = port.speed
             ? port.speed >= 1000
               ? `${port.speed / 1000}G`
@@ -593,7 +761,7 @@ export function deriveSnmpMacEdges(
             id: `snmp-${unit.id}-p${port.n}-${dev.ip}`,
             fromId: unit.id,
             fromPort: port.n,
-            toId: dev.ip,
+            toId: endpointId,
             color: port.speed && port.speed < 1000 ? '#F59E0B' : '#22C55E',
             label: speedLabel ? `P${port.n} · ${speedLabel}` : `P${port.n}`,
             active: true,
@@ -982,6 +1150,61 @@ export function computeAnchoredCablePath(
   };
 }
 
+export interface PlacedLabelBox {
+  x: number;
+  y: number;
+  w: number;
+}
+
+/**
+ * Places cable/route hover labels without overlapping prior boxes.
+ * - `'down'` keeps parallel universe stacks (e.g. Art-Net U0..U7) in strict top-to-bottom order.
+ * - `'nearest'` finds the closest collision-free Y slot to the wire midpoint (up or down) so
+ *   standalone links such as `Monitor Link down` stay right next to their own wire.
+ */
+export function placeNonOverlappingLabelY(
+  lblBoxes: PlacedLabelBox[],
+  x: number,
+  y: number,
+  text: string,
+  mode: 'down' | 'nearest' = 'down',
+): number {
+  const w = text.length * 7 + 16;
+  const h = 24;
+  const overlapsX = (b: PlacedLabelBox) => Math.abs(b.x - x) < (b.w + w) / 2 + 4;
+  const hit = (yy: number) =>
+    lblBoxes.some((b) => overlapsX(b) && Math.abs(b.y - yy) < h);
+
+  if (mode === 'nearest') {
+    if (!hit(y)) {
+      lblBoxes.push({ x, y, w });
+      return y;
+    }
+    const candidates: number[] = [];
+    for (const b of lblBoxes) {
+      if (!overlapsX(b)) continue;
+      candidates.push(b.y - h, b.y + h);
+    }
+    for (let i = 1; i <= 24; i++) {
+      candidates.push(y - i * h, y + i * h);
+    }
+    candidates.sort((a, b) => Math.abs(a - y) - Math.abs(b - y));
+    for (const cand of candidates) {
+      if (!hit(cand)) {
+        lblBoxes.push({ x, y: cand, w });
+        return cand;
+      }
+    }
+  }
+
+  let yy = y;
+  for (let i = 1; i <= 48 && hit(yy); i++) {
+    yy = y + i * h;
+  }
+  lblBoxes.push({ x, y: yy, w });
+  return yy;
+}
+
 export interface CablePathResult {
   d: string;
   mid: { x: number; y: number };
@@ -1112,112 +1335,6 @@ function resolveEndpointTarget(
   return null;
 }
 
-const PASSIVE_DMX_TYPES = new Set(['splitter', 'merger', 'booster', 'wireless', 'patch']);
-
-function evaluateDmxOutput(
-  targetId: string,
-  portNum: number | undefined,
-  snap: MonitorSnapshot,
-  layout: ShowLayout,
-  visited = new Set<string>(),
-): 'ok' | 'warn' | 'bad' | 'idle' {
-  const info = resolveEndpointTarget(targetId, snap, layout);
-  if (!info) return 'idle';
-
-  if (info.device) {
-    if (!info.device.online || info.device.danteOffline) return 'bad';
-    if (info.device.artnet) {
-      const activeArtNet = new Set<number>(
-        snap.artnetFlows.filter((f) => f.active).map((f) => f.universe),
-      );
-      const activeSacn = new Set<number>(
-        snap.sacnFlows.filter((f) => f.active).map((f) => f.universe),
-      );
-      const ports = info.device.artnet.ports.filter((p) => p.canOutput);
-      if (ports.length > 0) {
-        const pick = portNum ? [ports[portNum - 1]].filter(Boolean) : ports;
-        if (pick.length === 0) return 'idle';
-        if (pick.some((p) => p.outputDropped)) return 'bad';
-        if (pick.some((p) => p.merging)) return 'warn';
-        const anyActive = pick.some((p) => p.outputActive);
-        if (
-          !anyActive &&
-          pick.some((p) => (p.outputSacn ? activeSacn.has(p.outUniverse) : activeArtNet.has(p.outUniverse)))
-        ) {
-          return 'bad';
-        }
-        return anyActive ? 'ok' : 'idle';
-      }
-    }
-  }
-
-  if (info.unit && PASSIVE_DMX_TYPES.has(info.unit.type)) {
-    if (visited.has(targetId)) return 'idle';
-    visited.add(targetId);
-    const ins = layout.cables.filter((c) => c.signal === 'dmx' && c.toId === targetId);
-    const statuses = ins.map((c) => evaluateDmxOutput(c.fromId, c.fromPort, snap, layout, visited));
-    if (statuses.includes('ok')) return 'ok';
-    if (statuses.includes('warn')) return 'warn';
-    if (statuses.includes('bad')) return 'bad';
-    return 'idle';
-  }
-
-  return 'idle';
-}
-
-export function evaluateCableStatus(
-  cable: CableLayout,
-  snap: MonitorSnapshot,
-  layout: ShowLayout,
-): 'ok' | 'warn' | 'bad' | 'idle' {
-  const a = resolveEndpointTarget(cable.fromId, snap, layout);
-  const b = resolveEndpointTarget(cable.toId, snap, layout);
-  if (!a || !b) return 'idle';
-
-  if (snap.adapterOffline) {
-    if (a.device?.isSelf || b.device?.isSelf) return 'bad';
-    return 'idle';
-  }
-
-  const checkSwitchPort = (
-    info: EndpointTargetInfo,
-    portNum?: number,
-  ): { up: boolean; slowed: boolean } | null => {
-    if (!info.unit || info.unit.type !== 'switch' || !info.unit.linkedIp || !portNum) {
-      return null;
-    }
-    const sw = snap.switches.find((s) => s.ip === info.unit!.linkedIp);
-    if (!sw || !sw.ok) return null;
-    const p = sw.ports.find((sp) => sp.n === portNum) || sw.ports[portNum - 1];
-    if (!p) return null;
-    return {
-      up: p.up,
-      slowed: Boolean(p.up && p.prevSpeed && p.speed && p.speed < p.prevSpeed),
-    };
-  };
-
-  const portA = checkSwitchPort(a, cable.fromPort);
-  const portB = checkSwitchPort(b, cable.toPort);
-  if (portA?.up === false || portB?.up === false) {
-    return 'bad';
-  }
-
-  if (a.device && (!a.device.online || a.device.danteOffline)) return 'bad';
-  if (b.device && (!b.device.online || b.device.danteOffline)) return 'bad';
-
-  if (cable.signal === 'dmx') {
-    const dmxSt = evaluateDmxOutput(cable.fromId, cable.fromPort, snap, layout);
-    if (dmxSt !== 'idle' || a.device?.artnet) {
-      return dmxSt;
-    }
-  }
-
-  if (portA?.slowed || portB?.slowed) return 'warn';
-  if (portA?.up === true || portB?.up === true) return 'ok';
-  if (a.device && b.device) return 'ok';
-  return 'idle';
-}
-
 export function formatCableLabel(
   cable: CableLayout,
   snap: MonitorSnapshot,
@@ -1227,8 +1344,8 @@ export function formatCableLabel(
   if (cable.signal === 'dmx') {
     if (!cable.fromPort) return 'DMX';
     const fromInfo = resolveEndpointTarget(cable.fromId, snap, layout);
-    const outs = fromInfo?.device?.artnet?.ports.filter((p) => p.canOutput) || [];
-    const targetPort = outs[cable.fromPort - 1];
+    const portInfo = fromInfo?.device?.artnet?.ports[cable.fromPort - 1];
+    const targetPort = portInfo?.canOutput ? portInfo : undefined;
     return `Out ${cable.fromPort}${targetPort !== undefined ? ` · U${targetPort.outUniverse}` : ''}`;
   }
   const pa = cable.fromPort ? `P${cable.fromPort}` : '';
@@ -1238,12 +1355,12 @@ export function formatCableLabel(
   const base = pa && pb ? `${pa} → ${pb}` : pa || pb || sigShort;
 
   const getPortSpeed = (id: string, portNum?: number): number | null => {
-    if (!portNum) return null;
+    if (!portNum || snap.adapterOffline) return null;
     const info = resolveEndpointTarget(id, snap, layout);
     if (!info?.unit || info.unit.type !== 'switch' || !info.unit.linkedIp) return null;
     const sw = snap.switches.find((s) => s.ip === info.unit!.linkedIp);
-    if (!sw || !sw.ok) return null;
-    const p = sw.ports.find((sp) => sp.n === portNum) || sw.ports[portNum - 1];
+    if (!isSwitchTelemetryLive(sw, info.device, snap.adapterOffline)) return null;
+    const p = sw!.ports.find((sp) => sp.n === portNum) || sw!.ports[portNum - 1];
     return p && p.up && p.speed ? p.speed : null;
   };
 
@@ -1251,82 +1368,6 @@ export function formatCableLabel(
   if (!speed) return base;
   const speedStr = speed >= 1000 ? `${speed / 1000} Gb` : `${speed} Mb`;
   return `${base} · ${speedStr}`;
-}
-
-export function evaluateRackIssues(
-  snap: MonitorSnapshot,
-  layout: ShowLayout,
-): DiagnosticFinding[] {
-  const findings: DiagnosticFinding[] = [];
-
-  for (const cable of layout.cables) {
-    const status = evaluateCableStatus(cable, snap, layout);
-    if (status !== 'bad') continue;
-
-    const a = resolveEndpointTarget(cable.fromId, snap, layout);
-    const b = resolveEndpointTarget(cable.toId, snap, layout);
-    if (!a || !b) continue;
-    // Avoid emitting duplicate rack-link / rack-dmx alerts alongside the primary adapter-disconnected finding
-    if (snap.adapterOffline && (a.device?.isSelf || b.device?.isSelf)) continue;
-
-    if (cable.signal === 'dmx') {
-      const passiveTypes = new Set(['splitter', 'merger', 'booster', 'wireless', 'patch']);
-      if (a.unit && passiveTypes.has(a.unit.type)) continue;
-
-      findings.push({
-        id: `rack-dmx-${cable.id}`,
-        category: 'lighting',
-        severity: 'problem',
-        title: `${b.name} has no DMX from ${a.name}`,
-        summary: `DMX cable from ${a.name}${cable.fromPort ? ` Out ${cable.fromPort}` : ''} to ${b.name} is inactive or source is offline.`,
-        why: 'Fixtures downstream of this DMX line will hold last look or go dark if no data is arriving.',
-        remediation: [
-          `Confirm DMX output is enabled on ${a.name}${cable.fromPort ? ` port ${cable.fromPort}` : ''}.`,
-          `Inspect the 5-pin/3-pin XLR cable between ${a.name} and ${b.name}.`,
-        ],
-      });
-    } else {
-      findings.push({
-        id: `rack-link-${cable.id}`,
-        category: 'devices',
-        severity: 'problem',
-        title: `Network link down: ${a.name} ↔ ${b.name}`,
-        summary: `Switch port or endpoint along cable${cable.label ? ` "${cable.label}"` : ''} is down or offline.`,
-        why: 'Downstream stage racks or devices on this trunk are unreachable.',
-        remediation: [
-          'Check Ethernet/fiber patch cables at both ends of this link.',
-          'Verify power and SFP transceivers on both rack units.',
-        ],
-      });
-    }
-  }
-
-  const monitorAgeMs = snap.startedAt !== null ? snap.now - snap.startedAt : 0;
-  if (monitorAgeMs > 25000 && !snap.adapterOffline) {
-    for (const r of layout.racks) {
-      r.units.forEach((u, idx) => {
-        if (!u.linkedIp) return;
-        const dev = snap.devices.find((d) => d.ip === u.linkedIp);
-        if (!dev) {
-          findings.push({
-            id: `rack-missing-${u.id}`,
-            category: 'devices',
-            severity: 'warn',
-            title: `${u.name} not found on the network`,
-            summary: `${r.name} (${idx + 1}U) is linked to ${u.linkedIp}, which has not responded on this adapter.`,
-            why: 'Expected rack hardware has not answered ping, ARP, ArtPoll, mDNS, or SNMP.',
-            remediation: [
-              `Check power and network link on ${u.name}.`,
-              `Verify its IP address is ${u.linkedIp} and on the active show subnet.`,
-            ],
-            affectedIps: [u.linkedIp],
-          });
-        }
-      });
-    }
-  }
-
-  return findings;
 }
 
 export interface BuiltinTemplateItem {
@@ -1471,123 +1512,4 @@ export function getBuiltinTemplates(): BuiltinTemplateItem[] {
       layout: t2,
     },
   ];
-}
-
-export function captureBaseline(snap: MonitorSnapshot, layout: ShowLayout): ShowBaseline {
-  const devices = snap.devices
-    .filter((d) => !d.isSelf && d.online && !d.danteOffline)
-    .map((d) => ({
-      ip: d.ip,
-      mac: d.mac,
-      name: layout.deviceLabels?.[d.ip] || layout.cards[d.ip]?.customName || d.displayName,
-    }));
-
-  const artnetUniverses = Array.from(
-    new Set(snap.artnetFlows.filter((f) => f.active).map((f) => f.universe)),
-  ).sort((a, b) => a - b);
-
-  const sacnUniverses = Array.from(
-    new Set(snap.sacnFlows.filter((f) => f.active).map((f) => f.universe)),
-  ).sort((a, b) => a - b);
-
-  return {
-    lockedAt: Date.now(),
-    devices,
-    artnetUniverses,
-    sacnUniverses,
-  };
-}
-
-export function evaluateBaselineDiff(
-  snap: MonitorSnapshot,
-  baseline: ShowBaseline | null | undefined,
-): DiagnosticFinding[] {
-  if (!baseline || snap.adapterOffline) return [];
-  const findings: DiagnosticFinding[] = [];
-  const byIp = new Map(snap.devices.map((d) => [d.ip, d]));
-  const baselineIps = new Set(baseline.devices.map((b) => b.ip));
-
-  for (const expected of baseline.devices) {
-    const cur = byIp.get(expected.ip);
-    if (!cur || !cur.online || cur.danteOffline) {
-      findings.push({
-        id: `baseline-missing-${expected.ip}`,
-        category: 'devices',
-        severity: 'problem',
-        title: `Missing from Baseline: ${expected.name}`,
-        summary: `${expected.name} (${expected.ip}) was present when baseline was locked and is now unreachable.`,
-        why: 'A locked production device dropped off the network during show readiness or live operation.',
-        remediation: [
-          `Check power and Ethernet link on ${expected.name} (${expected.ip}).`,
-          'Inspect switch port status for link loss or PoE drop.',
-        ],
-        affectedIps: [expected.ip],
-      });
-    } else if (expected.mac && cur.mac && cur.mac.toLowerCase() !== expected.mac.toLowerCase()) {
-      findings.push({
-        id: `baseline-mac-${expected.ip}`,
-        category: 'devices',
-        severity: 'problem',
-        title: `Baseline MAC Changed: ${expected.name}`,
-        summary: `${expected.ip} changed MAC from ${expected.mac} to ${cur.mac}.`,
-        why: 'Another device may have taken this IP address or NIC failover occurred.',
-        remediation: [
-          `Verify physical unit at ${expected.ip}.`,
-          'Check for duplicate static IP assignments.',
-        ],
-        affectedIps: [expected.ip],
-      });
-    }
-  }
-
-  for (const dev of snap.devices) {
-    if (dev.isSelf || !dev.online) continue;
-    if (!baselineIps.has(dev.ip)) {
-      findings.push({
-        id: `baseline-rogue-${dev.ip}`,
-        category: 'devices',
-        severity: 'warn',
-        title: `Unknown Device Since Baseline: ${dev.displayName}`,
-        summary: `${dev.displayName} (${dev.ip}) joined the network after the baseline was locked.`,
-        why: 'An unexpected laptop, router, or node connected to the show VLAN.',
-        remediation: [
-          'Confirm this unit is authorized for the show.',
-          'Lock Baseline again if you intentionally added this device.',
-        ],
-        affectedIps: [dev.ip],
-      });
-    }
-  }
-
-  const activeArt = new Set(snap.artnetFlows.filter((f) => f.active).map((f) => f.universe));
-  for (const u of baseline.artnetUniverses) {
-    if (!activeArt.has(u)) {
-      findings.push({
-        id: `baseline-art-${u}`,
-        category: 'lighting',
-        severity: 'warn',
-        title: `Baseline Art-Net U${u} Silent`,
-        summary: `Art-Net Universe ${u} was active at baseline lock but is not transmitting now.`,
-        why: 'Console session, network output, or DMX sender may have stopped.',
-        remediation: ['Verify console Art-Net output and universe patching.'],
-      });
-    }
-  }
-
-  const activeSacn = new Set(snap.sacnFlows.filter((f) => f.active).map((f) => f.universe));
-  for (const u of baseline.sacnUniverses) {
-    if (!activeSacn.has(u)) {
-      findings.push({
-        id: `baseline-sacn-${u}`,
-        category: 'lighting',
-        severity: 'warn',
-        title: `Baseline sACN U${u} Silent`,
-        summary: `sACN Universe ${u} was active at baseline lock but is not transmitting now.`,
-        why: 'sACN sender stopped or multicast routing/IGMP dropped.',
-        remediation: ['Check lighting console sACN output and switch IGMP querier.'],
-      });
-    }
-  }
-
-  return findings;
 }

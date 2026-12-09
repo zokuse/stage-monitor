@@ -4,6 +4,8 @@ export interface UpdaterLike {
   autoDownload: boolean;
   autoInstallOnAppQuit: boolean;
   on(event: string, listener: (...args: unknown[]) => void): unknown;
+  off?(event: string, listener: (...args: unknown[]) => void): unknown;
+  removeListener?(event: string, listener: (...args: unknown[]) => void): unknown;
   checkForUpdates(): Promise<unknown>;
   downloadUpdate(): Promise<unknown>;
   quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void;
@@ -43,6 +45,12 @@ export function formatReleaseNotes(raw: unknown): string | undefined {
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/p>|<\/li>/gi, '\n')
     .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   if (!clean) return undefined;
@@ -65,6 +73,7 @@ export class AppUpdaterManager {
   private lastCheckManual = false;
   private startupTimer: NodeJS.Timeout | null = null;
   private periodicTimer: NodeJS.Timeout | null = null;
+  private boundHandlers: Array<[string, (...args: unknown[]) => void]> = [];
 
   constructor(private readonly opts: AppUpdaterOptions) {
     this.state = {
@@ -88,11 +97,16 @@ export class AppUpdaterManager {
   }
 
   private bindEvents(up: UpdaterLike): void {
-    up.on('checking-for-update', () => {
+    const add = (ev: string, fn: (...args: unknown[]) => void) => {
+      this.boundHandlers.push([ev, fn]);
+      up.on(ev, fn);
+    };
+
+    add('checking-for-update', () => {
       this.setState({ status: 'checking', error: undefined });
     });
 
-    up.on('update-available', (rawInfo: unknown) => {
+    add('update-available', (rawInfo: unknown) => {
       const info = (rawInfo || {}) as { version?: string; releaseNotes?: unknown };
       this.setState({
         status: 'available',
@@ -103,7 +117,7 @@ export class AppUpdaterManager {
       });
     });
 
-    up.on('update-not-available', () => {
+    add('update-not-available', () => {
       this.setState({
         status: 'not-available',
         availableVersion: undefined,
@@ -113,7 +127,7 @@ export class AppUpdaterManager {
       });
     });
 
-    up.on('download-progress', (rawProg: unknown) => {
+    add('download-progress', (rawProg: unknown) => {
       const prog = (rawProg || {}) as {
         percent?: number;
         bytesPerSecond?: number;
@@ -130,7 +144,7 @@ export class AppUpdaterManager {
       });
     });
 
-    up.on('update-downloaded', (rawInfo: unknown) => {
+    add('update-downloaded', (rawInfo: unknown) => {
       const info = (rawInfo || {}) as { version?: string; releaseNotes?: unknown };
       this.setState({
         status: 'downloaded',
@@ -141,11 +155,17 @@ export class AppUpdaterManager {
       });
     });
 
-    up.on('error', (err: unknown) => {
+    add('error', (err: unknown) => {
       this.errorEmittedInOp = true;
       this.opts.onErrorLog?.(err);
       if (!this.lastCheckManual && this.state.status === 'checking') {
-        this.setState({ status: 'idle', error: undefined, checkedAt: Date.now() });
+        this.setState({
+          status: 'idle',
+          availableVersion: undefined,
+          releaseNotes: undefined,
+          error: undefined,
+          checkedAt: Date.now(),
+        });
         return;
       }
       const message = err instanceof Error ? err.message : String(err || 'Update check failed');
@@ -195,7 +215,11 @@ export class AppUpdaterManager {
       return this.getState();
     }
 
-    if (this.state.status === 'checking' || this.state.status === 'downloading') {
+    if (
+      this.state.status === 'checking' ||
+      this.state.status === 'downloading' ||
+      this.state.status === 'downloaded'
+    ) {
       if (manual) this.lastCheckManual = true;
       return this.getState();
     }
@@ -204,7 +228,16 @@ export class AppUpdaterManager {
     this.errorEmittedInOp = false;
     this.setState({ status: 'checking', error: undefined });
     try {
-      await this.updater.checkForUpdates();
+      const res = await this.updater.checkForUpdates();
+      // If updater returned null without emitting any terminal event (e.g. inactive updater),
+      // transition out of 'checking' so future update checks do not deadlock.
+      if (res == null && this.getState().status === 'checking') {
+        this.setState({
+          status: manual ? 'not-available' : 'idle',
+          checkedAt: Date.now(),
+          error: undefined,
+        });
+      }
     } catch (err) {
       if (!this.errorEmittedInOp) {
         this.opts.onErrorLog?.(err);
@@ -237,8 +270,10 @@ export class AppUpdaterManager {
       if (!this.errorEmittedInOp) {
         this.opts.onErrorLog?.(err);
       }
-      const message = err instanceof Error ? err.message : String(err || 'Download failed');
-      this.setState({ status: 'error', error: message });
+      if (!this.errorEmittedInOp || this.state.status !== 'error') {
+        const message = err instanceof Error ? err.message : String(err || 'Download failed');
+        this.setState({ status: 'error', error: message });
+      }
       return false;
     }
   }
@@ -252,8 +287,11 @@ export class AppUpdaterManager {
       await this.opts.onBeforeInstall();
       this.updater.quitAndInstall(false, true);
       return true;
-    } catch {
+    } catch (err) {
       this.installing = false;
+      this.opts.onErrorLog?.(err);
+      const message = err instanceof Error ? err.message : String(err || 'Install failed');
+      this.setState({ status: 'error', error: message });
       return false;
     }
   }
@@ -266,6 +304,16 @@ export class AppUpdaterManager {
     if (this.periodicTimer) {
       clearInterval(this.periodicTimer);
       this.periodicTimer = null;
+    }
+    if (this.updater && this.boundHandlers.length > 0) {
+      for (const [ev, fn] of this.boundHandlers) {
+        if (typeof this.updater.off === 'function') {
+          this.updater.off(ev, fn);
+        } else if (typeof this.updater.removeListener === 'function') {
+          this.updater.removeListener(ev, fn);
+        }
+      }
+      this.boundHandlers = [];
     }
   }
 }

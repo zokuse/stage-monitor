@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import { timecodeManager, type LiveTcSource } from '../timecode/timecodeManager';
 
 interface LiveTimecodeTextProps {
@@ -32,7 +32,7 @@ export const LiveTimecodeText: React.FC<LiveTimecodeTextProps> = ({
     return timecodeManager.getLiveText(srcObj, { includePrefix, includeFps }) ?? fallback;
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const sync = () => {
       if (!spanRef.current) return;
       const next = readText();
@@ -45,9 +45,5 @@ export const LiveTimecodeText: React.FC<LiveTimecodeTextProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourceKind, sourceKey, fallback, includePrefix, includeFps]);
 
-  return (
-    <span ref={spanRef} className={className}>
-      {readText()}
-    </span>
-  );
+  return <span ref={spanRef} className={className} />;
 };

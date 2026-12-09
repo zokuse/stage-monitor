@@ -28,8 +28,11 @@ const api: StageMonitorApi = {
     ipcRenderer.invoke('device:watch', ip, watched),
   setDeviceLabel: (ip: string, label: string) =>
     ipcRenderer.invoke('device:label', ip, label),
-  syncShowMeta: (watchedIps: string[], deviceLabels: Record<string, string>) =>
-    ipcRenderer.invoke('device:syncMeta', watchedIps, deviceLabels),
+  syncShowMeta: (
+    watchedIps: string[],
+    deviceLabels: Record<string, string>,
+    vendorOverrides?: Record<string, string>,
+  ) => ipcRenderer.invoke('device:syncMeta', watchedIps, deviceLabels, vendorOverrides),
   setRackIps: (ips: string[]) => ipcRenderer.invoke('device:rackIps', ips),
   setShowMode: (enabled: boolean) => ipcRenderer.invoke('app:showMode', enabled),
   setTimecodeState: (tc: TimecodeSnapshot) => ipcRenderer.invoke('timecode:update', tc),
@@ -70,9 +73,11 @@ const api: StageMonitorApi = {
     open: (id: string) => ipcRenderer.invoke('shows:open', id),
     rename: (id: string, name: string) => ipcRenderer.invoke('shows:rename', id, name),
     remove: (id: string) => ipcRenderer.invoke('shows:delete', id),
-    setNetwork: (network: string) => ipcRenderer.invoke('shows:network', network),
+    setNetwork: (network: string, showId?: string) =>
+      ipcRenderer.invoke('shows:network', network, showId),
     loadLayout: () => ipcRenderer.invoke('layout:load'),
-    saveLayout: (layout: ShowLayout) => ipcRenderer.invoke('layout:save', layout),
+    saveLayout: (layout: ShowLayout, showId?: string) =>
+      ipcRenderer.invoke('layout:save', layout, showId),
     exportShow: () => ipcRenderer.invoke('shows:export'),
     importShow: () => ipcRenderer.invoke('shows:import'),
     saveTemplate: (name: string, layout: ShowLayout) =>

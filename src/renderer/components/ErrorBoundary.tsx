@@ -47,13 +47,22 @@ export class ErrorBoundary extends React.Component<
           <p style={{ margin: '0 0 16px', fontSize: 13, color: '#CBD5E1', lineHeight: 1.5 }}>
             {this.state.error.message || 'An unexpected rendering error occurred.'}
           </p>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => window.location.reload()}
-          >
-            Reload StageMonitor
-          </button>
+          <div style={{ display: 'flex', gap: 10 }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => window.location.reload()}
+            >
+              Reload StageMonitor
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => this.setState({ error: null })}
+            >
+              Try Recover
+            </button>
+          </div>
         </div>
       </div>
     );

@@ -5,7 +5,7 @@ import type {
 } from './types';
 
 export interface ListenerStatusClassification {
-  state: 'active' | 'idle' | 'listening' | 'busy' | 'error';
+  state: 'active' | 'idle' | 'listening' | 'busy' | 'error' | 'stopped';
   label: string;
   compactLabel: string;
   badgeClass: 'badge-ok' | 'badge-info' | 'badge-warn' | 'badge-problem' | 'badge-neutral';
@@ -17,15 +17,25 @@ export function classifyProtocolListener(
   pr: ProtocolStat,
 ): ListenerStatusClassification {
   const errText = pr.errors.join('; ');
-  if (!pr.listening && errText) {
-    const isBusy = /busy|use|eaddrinuse/i.test(errText);
+  if (errText && (!pr.listening || pr.age === null || pr.age >= 3000)) {
+    const isBusy = /\bbusy\b|in use|eaddrinuse/i.test(errText);
     return {
       state: isBusy ? 'busy' : 'error',
       label: isBusy ? 'IN USE' : 'BLOCKED',
       compactLabel: isBusy ? 'In Use' : 'Error',
       badgeClass: isBusy ? 'badge-warn' : 'badge-problem',
-      detail: errText,
+      detail: pr.listening ? `Partial bind error: ${errText}` : errText,
       isRelevant: true,
+    };
+  }
+  if (!pr.listening) {
+    return {
+      state: 'stopped',
+      label: 'STOPPED',
+      compactLabel: 'Stopped',
+      badgeClass: 'badge-neutral',
+      detail: pr.where,
+      isRelevant: false,
     };
   }
   if (pr.age !== null && pr.age < 3000) {
@@ -101,7 +111,14 @@ export function partitionDismissibleFindings(
   findings: DiagnosticFinding[],
   dismissedIds?: string[],
 ): PartitionedFindings {
-  const all = sortFindingsBySeverity(findings);
+  const deduped = new Map<string, DiagnosticFinding>();
+  for (const f of findings) {
+    const prev = deduped.get(f.id);
+    if (!prev || ALERT_SEVERITY_RANK[f.severity] > ALERT_SEVERITY_RANK[prev.severity]) {
+      deduped.set(f.id, f);
+    }
+  }
+  const all = sortFindingsBySeverity(Array.from(deduped.values()));
   const dismissedSet = new Set(dismissedIds || []);
   const active: DiagnosticFinding[] = [];
   const dismissed: DiagnosticFinding[] = [];

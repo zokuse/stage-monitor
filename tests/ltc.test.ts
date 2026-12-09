@@ -180,23 +180,24 @@ describe('TimecodeManager MTC quarter-frame recovery', () => {
 
     const mgr = new TimecodeManager();
     sendQuarterFrames(mgr, 'MTC In 1', [0, 1, 2, 3, 4, 5, 6, 7], 1, 2, 3, 4);
+    // MTC transmits 8 quarter-frames across 2 frames: completing piece 7 means real time is T + 2.
     expect(mgr.getSnapshot().mtc[0]).toMatchObject({
       name: 'MTC In 1',
       running: true,
-      tc: '01:02:03:04',
+      tc: '01:02:03:06',
       fps: 25,
     });
 
     // Pause >700ms then send only upper quarter-frames (4..7) of a new timecode.
     nowPerf += 850;
     sendQuarterFrames(mgr, 'MTC In 1', [4, 5, 6, 7], 5, 6, 7, 8);
-    expect(mgr.getSnapshot().mtc[0].tc).toBe('01:02:03:04');
+    expect(mgr.getSnapshot().mtc[0].tc).toBe('01:02:03:06');
 
     // Once all 8 pieces (0..7) arrive cleanly for the new sequence, tc updates cleanly without corruption.
     sendQuarterFrames(mgr, 'MTC In 1', [0, 1, 2, 3, 4, 5, 6, 7], 5, 6, 7, 8);
     expect(mgr.getSnapshot().mtc[0]).toMatchObject({
       running: true,
-      tc: '05:06:07:08',
+      tc: '05:06:07:10',
       jumpsRecent: 0,
     });
   });
@@ -218,12 +219,67 @@ describe('TimecodeManager MTC quarter-frame recovery', () => {
     sendQuarterFrames(mgr, 'MTC In 1', [4, 5, 6, 7], 0, 5, 1, 2);
     expect(mgr.getSnapshot().mtc[0].tc).toBe('00:05:00:00');
 
-    // Sending all 8 pieces starting from locate position produces 0 jumps
+    // Sending all 8 pieces starting from locate position produces 0 jumps and advances +2 at piece 7
     sendQuarterFrames(mgr, 'MTC In 1', [0, 1, 2, 3, 4, 5, 6, 7], 0, 5, 0, 0);
     expect(mgr.getSnapshot().mtc[0]).toMatchObject({
-      tc: '00:05:00:00',
+      tc: '00:05:00:02',
       jumpsRecent: 0,
     });
+
+    // Mid-stream dropped piece 0 without a >700ms gap must NOT leak stale nibbles or invalid frame counts
+    nowPerf += 30;
+    sendQuarterFrames(mgr, 'MTC In 1', [1, 2, 3, 4, 5, 6, 7], 9, 9, 9, 28);
+    expect(mgr.getSnapshot().mtc[0].tc).toBe('00:05:00:02');
+  });
+
+  it('decodes LTC under DC offset and waits for rollover to avoid false 24/25 fps flips on 29.97 DF', () => {
+    const decoded: LtcFrame[] = [];
+    const decoder = new LtcDecoder((fr) => decoded.push(fr));
+    const stream = encodeBiphaseMark(
+      [
+        ...buildLtcFrameBits(0, 1, 2, 10),
+        ...buildLtcFrameBits(0, 1, 2, 11),
+        ...buildLtcFrameBits(0, 1, 2, 12),
+        ...buildLtcFrameBits(0, 1, 2, 13),
+      ],
+      24,
+    );
+    // Add strong analog +0.35 DC offset
+    for (let i = 0; i < stream.length; i++) stream[i] += 0.35;
+    decoder.pushSamples(stream);
+    expect(decoded).toContainEqual({ h: 0, m: 1, s: 2, f: 11, df: false });
+    expect(decoded).toContainEqual({ h: 0, m: 1, s: 2, f: 12, df: false });
+
+    const st: InternalLtcState = {
+      enabled: true,
+      deviceId: 'dev1',
+      deviceLabel: 'USB LTC',
+      channel: 0,
+      level: 0.2,
+      lastLevelAt: 1000,
+      running: false,
+      fps: null,
+      fpsLabel: null,
+      tc: null,
+      lastAt: 0,
+      prevWinMaxF: 0,
+      curWinMaxF: 0,
+      winStartAt: 0,
+      df: false,
+      jumps: [],
+      startedAt: 1000,
+      prev: null,
+    };
+    let t = 1000;
+    for (let f = 0; f <= 28; f++) {
+      applyLtcFrame(st, { h: 0, m: 0, s: 0, f, df: true }, t);
+      // Frames 23..28 must NOT falsely publish 24 DF / 25 DF before hitting 29 or rolling over
+      expect(st.fps).toBeNull();
+      t += 33.36;
+    }
+    applyLtcFrame(st, { h: 0, m: 0, s: 0, f: 29, df: true }, t);
+    expect(st.fps).toBe(29.97);
+    expect(st.jumps).toHaveLength(0);
   });
 
   it('LTC two-bucket peak window holds steady 29.97 fps across window boundaries and detects mid-minute 2-frame drops', () => {

@@ -288,4 +288,142 @@ describe('ShowStore and normalizeLayout', () => {
     };
     expect(() => stripLayoutSecrets(unsafeLayout)).not.toThrow();
   });
+
+  it('sanitizes vendorOverrides keys and values in normalizeLayout', async () => {
+    const { normalizeLayout } = await import('../src/main/shows');
+    const normalized = normalizeLayout({
+      ...createEmptyLayout(),
+      vendorOverrides: {
+        '00-00-ED': '  Custom Art-Net8  ',
+        '00:11:22:33:44:55': 'Node Alpha',
+        'bad-mac-key': 'Should Drop',
+        'aa:bb:cc': '   ',
+      },
+    });
+    expect(normalized.vendorOverrides).toEqual({
+      '00:00:ed': 'Custom Art-Net8',
+      '00:11:22:33:44:55': 'Node Alpha',
+    });
+  });
+
+  it('hardens bg.dataUrl, custom SNMP communities, corrupt JSON files, explicit showId saves, and report security/completeness', () => {
+    const dirty = normalizeLayout({
+      bg: { dataUrl: 'http://evil.local/beacon.png', x: 0, y: 0, scale: 1, opacity: 0.5 },
+      cables: [null, { id: 'c1', fromId: 'a', toId: 'b', signal: 'network' }] as never,
+      watchedIps: ['  10.0.0.5  ', '10.0.0.5'],
+    });
+    expect(dirty.bg).toBeUndefined();
+    expect(dirty.cables).toHaveLength(1);
+    expect(dirty.watchedIps).toEqual(['10.0.0.5']);
+
+    const validBg = normalizeLayout({
+      bg: { dataUrl: 'data:image/png;base64,AAAA', x: 0, y: 0, scale: 1, opacity: 2 },
+    });
+    expect(validBg.bg?.dataUrl).toBe('data:image/png;base64,AAAA');
+    expect(validBg.bg?.opacity).toBe(1);
+
+    const secretLayout = createEmptyLayout();
+    secretLayout.racks.push({
+      id: 'rk1',
+      name: 'FOH',
+      x: 0,
+      y: 0,
+      size: 2,
+      units: [
+        { id: 'u-priv', type: 'switch', name: 'SW1', ports: 8, community: 'venue-secret', httpPass: 'pw' },
+        { id: 'u-pub', type: 'switch', name: 'SW2', ports: 8, community: 'public' },
+      ],
+    });
+    const stripped = stripLayoutSecrets(secretLayout);
+    expect(stripped.racks[0].units[0].community).toBeUndefined();
+    expect(stripped.racks[0].units[0].httpPass).toBeUndefined();
+    expect(stripped.racks[0].units[1].community).toBe('public');
+
+    // Corrupt JSON files in shows/ or templates/ must not crash ShowStore.list()
+    const dir = makeTempDir();
+    const store = new ShowStore(dir);
+    const showA = store.list().currentId;
+    const showB = store.create('Show B', createEmptyLayout());
+    fs.writeFileSync(path.join(dir, 'shows', 'bad-empty.json'), '{}', 'utf8');
+    fs.mkdirSync(path.join(dir, 'templates'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'templates', 'bad-tpl.json'), '{}', 'utf8');
+    expect(() => store.list()).not.toThrow();
+
+    // Explicit showId prevents cross-show layout overwrite even after switching currentId to Show B
+    const layoutA = createEmptyLayout();
+    layoutA.zones.push({ id: 'z-a', name: 'Only In A', x: 0, y: 0, w: 100, h: 100, color: '#fff' });
+    expect(store.saveLayout(layoutA, showA)).toBe(true);
+    expect(store.loadLayout().zones).toHaveLength(0); // Show B still clean
+    store.open(showA);
+    expect(store.loadLayout().zones[0]?.name).toBe('Only In A');
+
+    // Reports include baseline drift + rack issues, Sound/PTP, Timecode, Managed Switches, and escape r.size
+    const layoutWithDrift = createEmptyLayout();
+    layoutWithDrift.baseline = {
+      lockedAt: 1000,
+      devices: [{ ip: '10.0.0.99', mac: null, name: 'Missing Console' }],
+      artnetUniverses: [],
+      sacnUniverses: [],
+    };
+    layoutWithDrift.racks.push({
+      id: 'rk-inj',
+      name: 'FOH Rack',
+      x: 0,
+      y: 0,
+      size: '<img src=x onerror=alert(1)>' as never,
+      units: [],
+    });
+    const snap: MonitorSnapshot = {
+      running: true,
+      startedAt: 1000,
+      now: 5000,
+      iface: {
+        name: 'eth0',
+        label: 'ETH',
+        address: '10.0.0.1',
+        netmask: '255.255.255.0',
+        prefix: 24,
+        mac: '00:11:22:33:44:55',
+        network: '10.0.0.0',
+        broadcast: '10.0.0.255',
+        isWifi: false,
+        isVirtual: false,
+        isLinkLocal: false,
+        extraSubnets: [],
+      },
+      allInterfaces: [],
+      devices: [],
+      portChecks: [],
+      categories: [],
+      findings: [],
+      overallSeverity: 'ok',
+      scan: null,
+      events: [],
+      showMode: false,
+      artnetFlows: [],
+      sacnFlows: [],
+      sacnDiscovery: [],
+      oscFlows: [],
+      ptpClocks: [{ version: 2, domain: '0', src: '10.0.0.5', grandmaster: null, stopped: false, count: 5, firstSeen: 1000, lastSeen: 4000, age: 1000 }],
+      artTimecode: [{ src: '10.0.0.9', tc: '01:02:03:04', fps: '25', age: 1000 }],
+      psnFlows: [],
+      citpPeers: [],
+      kinetFlows: [],
+      sapStreams: [],
+      protocols: [],
+      switches: [{ ip: '10.0.0.2', name: 'Core-SW', ok: true, mode: 'snmp', ports: [{ n: 1, name: 'P1', up: true, speed: 1000, prevSpeed: null, inErrors: 0, errorsRising: false, poe: false, macs: [], downSince: null }] }],
+      timecode: { mtc: [], midiInputs: [], midiError: null, ltc: null },
+    };
+    const txt = buildTextReport(snap, layoutWithDrift);
+    expect(txt).toContain('Overall Status: PROBLEM');
+    expect(txt).toContain('Missing from Baseline: Missing Console');
+    const html = buildPdfHtmlReport(snap, layoutWithDrift);
+    expect(html).toContain('Overall Readiness: PROBLEM');
+    expect(html).not.toContain('<img src=x');
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(html).toContain('Sound &amp; PTP Clocks');
+    expect(html).toContain('Timecode');
+    expect(html).toContain('Managed Switches');
+    expect(html).toContain('Core-SW');
+  });
 });

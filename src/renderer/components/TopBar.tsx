@@ -112,18 +112,21 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
         <div className="brand-meta">
           <div className="brand-title-row">
             <span className="brand-title">StageMonitor</span>
-            <button
-              type="button"
-              className={`show-pill-btn ${activeView === 'shows' ? 'active' : ''}`}
-              disabled={isScanning}
-              onClick={() => onSelectView('shows')}
-              title="Manage shows and layout templates"
-            >
-              <FolderOpen size={12} />
-              <span>{activeShowName}</span>
-            </button>
+            <div className="conn-tool-group topbar-meta-group">
+              <button
+                type="button"
+                className={`show-pill-btn ${activeView === 'shows' ? 'active' : ''}`}
+                disabled={isScanning}
+                onClick={() => onSelectView('shows')}
+                title="Manage shows and layout templates"
+              >
+                <FolderOpen size={12} />
+                <span>{activeShowName}</span>
+              </button>
 
-            <div className="update-wrap" ref={updateWrapRef}>
+              <span className="conn-seg-divider" aria-hidden="true" />
+
+              <div className="update-wrap" ref={updateWrapRef}>
               {upStatus === 'downloaded' ? (
                 <button
                   type="button"
@@ -276,6 +279,7 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
                 </div>
               )}
             </div>
+            </div>
           </div>
         </div>
       </div>
@@ -324,59 +328,63 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
       </nav>
 
       <div className="topbar-right">
-        <button
-          type="button"
-          className={`nic-pill ${activeView === 'setup' ? 'active' : ''}`}
-          disabled={isScanning}
-          onClick={() => onSelectView('setup')}
-          title={
-            snapshot?.iface
-              ? `${snapshot.iface.label} (${snapshot.iface.mac})${snapshot.adapterOffline ? ' — LINK DISCONNECTED' : ''} — click to change adapter or timecode settings`
-              : 'Select network adapter & timecode settings'
-          }
-        >
-          {snapshot?.iface ? (
-            <>
-              <span className={`dot ${snapshot.adapterOffline ? 'problem' : 'ok'}`} />
-              <span className="mono nic-addr">
-                {snapshot.iface.address}/{snapshot.iface.prefix}
-              </span>
-              <Settings2 size={12} style={{ opacity: 0.7 }} />
-            </>
-          ) : (
-            <>
-              <Settings2 size={12} />
-              <span>Setup Adapter</span>
-            </>
-          )}
-        </button>
+        <div className="conn-tool-group">
+          <button
+            type="button"
+            className={`nic-pill ${activeView === 'setup' ? 'active' : ''}`}
+            disabled={isScanning}
+            onClick={() => onSelectView('setup')}
+            title={
+              snapshot?.iface
+                ? `${snapshot.iface.label} (${snapshot.iface.mac})${snapshot.adapterOffline ? ' — LINK DISCONNECTED' : ''} — click to change adapter or timecode settings`
+                : 'Select network adapter & timecode settings'
+            }
+          >
+            {snapshot?.iface ? (
+              <>
+                <span className={`dot ${snapshot.adapterOffline ? 'problem' : 'ok'}`} />
+                <span className="mono nic-addr">
+                  {snapshot.iface.address}/{snapshot.iface.prefix}
+                </span>
+                <Settings2 size={12} style={{ opacity: 0.7 }} />
+              </>
+            ) : (
+              <>
+                <Settings2 size={12} />
+                <span>Setup Adapter</span>
+              </>
+            )}
+          </button>
 
-        <button
-          type="button"
-          className="btn btn-sm btn-ghost"
-          onClick={onToggleAlertMuted}
-          title={alertMuted ? 'Unmute disconnect/problem alert chime' : 'Mute disconnect/problem alert chime'}
-          aria-label={alertMuted ? 'Unmute alert sound' : 'Mute alert sound'}
-        >
-          {alertMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-        </button>
+          <span className="conn-seg-divider" aria-hidden="true" />
 
-        <button
-          type="button"
-          className={`btn btn-sm ${showMode ? 'btn-primary' : 'btn-ghost'} show-mode-btn`}
-          disabled={(!snapshot?.running && !showMode) || isScanning}
-          onClick={onToggleShowMode}
-          title={
-            !snapshot?.running && !showMode
-              ? 'Start monitoring an adapter first'
-              : showMode
-                ? 'Exit fullscreen FOH Show Mode (Esc)'
-                : 'Keep display awake and enter fullscreen FOH mode'
-          }
-        >
-          {showMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-          <span className="show-mode-label">{showMode ? 'Exit Show Mode' : 'Show Mode'}</span>
-        </button>
+          <button
+            type="button"
+            className="conn-tool-btn"
+            onClick={onToggleAlertMuted}
+            title={alertMuted ? 'Unmute disconnect/problem alert chime' : 'Mute disconnect/problem alert chime'}
+            aria-label={alertMuted ? 'Unmute alert sound' : 'Mute alert sound'}
+          >
+            {alertMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+          </button>
+
+          <button
+            type="button"
+            className={`conn-tool-btn ${showMode ? 'is-active' : ''} show-mode-btn`}
+            disabled={(!snapshot?.running && !showMode) || isScanning}
+            onClick={onToggleShowMode}
+            title={
+              !snapshot?.running && !showMode
+                ? 'Start monitoring an adapter first'
+                : showMode
+                  ? 'Exit fullscreen FOH Show Mode (Esc)'
+                  : 'Keep display awake and enter fullscreen FOH mode'
+            }
+          >
+            {showMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            <span className="show-mode-label">{showMode ? 'Exit Show Mode' : 'Show Mode'}</span>
+          </button>
+        </div>
       </div>
     </header>
   );

@@ -113,25 +113,25 @@ export const LiveView: React.FC<LiveViewProps> = ({
             )}
           </h1>
         </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div className="conn-tool-group">
           {onOpenTimecode && (
-            <button type="button" className="btn btn-ghost" onClick={onOpenTimecode}>
-              <Clock size={14} />
-              Timecode
+            <button type="button" className="conn-tool-btn" onClick={onOpenTimecode}>
+              <Clock size={13} />
+              <span>Timecode</span>
             </button>
           )}
           <button
             type="button"
-            className="btn btn-ghost"
+            className={`conn-tool-btn ${sidebarOpen ? 'is-active' : ''}`}
             onClick={() => setSidebarOpen((v) => !v)}
             title={sidebarOpen ? 'Collapse Listeners & Event Log sidebar' : 'Show Listeners & Event Log sidebar'}
           >
-            {sidebarOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+            {sidebarOpen ? <PanelRightClose size={13} /> : <PanelRightOpen size={13} />}
             <span>{sidebarOpen ? 'Hide Log' : 'Listeners & Log'}</span>
           </button>
-          <button type="button" className="btn" onClick={onRunCheck}>
-            <RefreshCw size={14} />
-            Rescan
+          <button type="button" className="conn-tool-btn" onClick={onRunCheck}>
+            <RefreshCw size={13} />
+            <span>Rescan</span>
           </button>
         </div>
       </div>

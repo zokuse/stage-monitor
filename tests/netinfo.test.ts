@@ -11,8 +11,10 @@ import {
   maskToPrefix,
   networkAddress,
   normalizeMac,
+  normalizeMacOverrideKey,
   parseArpOutput,
   parsePingLatency,
+  resolveDeviceVendor,
   sameSubnet,
 } from '../src/main/engine/netinfo';
 
@@ -82,6 +84,17 @@ Interface: 192.168.1.50 --- 0xc
       { ip: '192.168.1.20', mac: 'aa:bb:cc:dd:ee:02', interfaceIp: '192.168.1.50' },
     ]);
 
+    const multiNicWin = `
+Interface: 192.168.1.50 --- 0xa
+  192.168.1.1           00-11-22-33-44-55     dynamic
+Interface: 192.168.1.51 --- 0xb
+  192.168.1.1           00-11-22-33-44-55     dynamic
+`;
+    expect(parseArpOutput(multiNicWin)).toEqual([
+      { ip: '192.168.1.1', mac: '00:11:22:33:44:55', interfaceIp: '192.168.1.50' },
+      { ip: '192.168.1.1', mac: '00:11:22:33:44:55', interfaceIp: '192.168.1.51' },
+    ]);
+
     const unixSample = `
 ? (10.0.0.1) at 0:1a:2b:3c:4d:5e on en0 ifscope [ethernet]
 ? (10.0.0.2) at (incomplete) on en0 ifscope [ethernet]
@@ -117,5 +130,54 @@ Interface: 192.168.1.50 --- 0xc
     expect(parsePingLatency('Balasan dari 2.0.0.1: bita=32 waktu<1md TTL=64')).toBe(1);
     expect(parsePingLatency('Antwort von 2.0.0.1: Bytes=32 Zeit=5ms TTL=64')).toBe(5);
     expect(parsePingLatency('Request timed out.')).toBeNull();
+  });
+
+  it('normalizes MAC and OUI override keys and resolves custom vendor precedence', () => {
+    expect(normalizeMacOverrideKey('00-00-ED')).toBe('00:00:ed');
+    expect(normalizeMacOverrideKey('0000ed')).toBe('00:00:ed');
+    expect(normalizeMacOverrideKey('00:00:ED:12:34:56')).toBe('00:00:ed:12:34:56');
+    expect(normalizeMacOverrideKey('invalid')).toBeNull();
+    expect(normalizeMacOverrideKey('00:00:00:00:00:00')).toBeNull();
+
+    // Without overrides, 00:00:ed:* resolves via oui-data to APRIL
+    const baseline = resolveDeviceVendor('00:00:ed:12:34:56');
+    expect(baseline.vendor).toBe('APRIL');
+    expect(baseline.overridden).toBe(false);
+
+    // 3-byte OUI prefix overrides APRIL for all matching nodes
+    const overrides = {
+      '00:00:ed': 'ShowLED OEM Art-Net Node',
+      '00:00:ed:aa:bb:cc': 'Stage Right Node #2',
+      '02:11:22': 'Custom Virtual NIC',
+    };
+    expect(resolveDeviceVendor('00:00:ed:12:34:56', overrides)).toEqual({
+      vendor: 'ShowLED OEM Art-Net Node',
+      isRandomMac: false,
+      overridden: true,
+    });
+
+    // Exact 6-byte MAC takes precedence over 3-byte OUI prefix
+    expect(resolveDeviceVendor('00:00:ed:aa:bb:cc', overrides)).toEqual({
+      vendor: 'Stage Right Node #2',
+      isRandomMac: false,
+      overridden: true,
+    });
+
+    // Override supersedes "Private / Randomized MAC" label on locally administered MACs
+    expect(resolveDeviceVendor('02:11:22:33:44:55', overrides)).toEqual({
+      vendor: 'Custom Virtual NIC',
+      isRandomMac: true,
+      overridden: true,
+    });
+    expect(resolveDeviceVendor('02:99:88:77:66:55', overrides)).toEqual({
+      vendor: 'Private / Randomized MAC',
+      isRandomMac: true,
+      overridden: false,
+    });
+  });
+
+  it('parses European comma-decimal ping latencies accurately', () => {
+    expect(parsePingLatency('Réponse de 10.0.0.5 : octets=32 temps=0,42 ms TTL=64')).toBeCloseTo(0.4, 2);
+    expect(parsePingLatency('64 bytes from 10.0.0.5: icmp_seq=1 ttl=64 time=12,8 ms')).toBeCloseTo(12.8, 2);
   });
 });

@@ -87,6 +87,42 @@ describe('Art-Net builders and parsers', () => {
       tcType: 1,
     });
   });
+
+  it('distinguishes DMX Input, bidirectional Input-mode, disabled slots, and genuine Output ports in ArtPollReply', () => {
+    const reply = Buffer.alloc(212);
+    Buffer.from('Art-Net\0', 'ascii').copy(reply, 0);
+    reply.writeUInt16LE(0x2100, 8);
+    reply[10] = 2;
+    reply[11] = 0;
+    reply[12] = 0;
+    reply[13] = 10;
+    reply[173] = 4;
+    // Port 0: Input-only (0x40), idle input
+    reply[174] = 0x40;
+    reply[178] = 0x00;
+    reply[182] = 0x00;
+    // Port 1: Bidirectional (0xC0) switched to DMX Input (input enabled / active, output off)
+    reply[175] = 0xc0;
+    reply[179] = 0x80;
+    reply[183] = 0x00;
+    // Port 2: Bidirectional (0xC0) configured as Output with Input disabled (0x08), currently idle
+    reply[176] = 0xc0;
+    reply[180] = 0x08;
+    reply[184] = 0x00;
+    // Port 3: Disabled/unused slot (0x00 with zero GoodOut/GoodIn)
+    reply[177] = 0x00;
+    reply[181] = 0x00;
+    reply[185] = 0x00;
+
+    const parsed = parseArtNet(reply);
+    expect(parsed?.type).toBe('pollreply');
+    if (parsed?.type === 'pollreply') {
+      expect(parsed.ports[0]).toMatchObject({ canOutput: false, canInput: true });
+      expect(parsed.ports[1]).toMatchObject({ canOutput: false, canInput: true, inputActive: true });
+      expect(parsed.ports[2]).toMatchObject({ canOutput: true, outputActive: false });
+      expect(parsed.ports[3]).toMatchObject({ canOutput: false, canInput: false });
+    }
+  });
 });
 
 describe('sACN, OSC, PTP, PSN, CITP, KiNET, SAP parsers', () => {
@@ -253,5 +289,45 @@ describe('DMX channel extractors', () => {
     prioPkt[125] = 0xdd;
     expect(extractSacnDmxChannels(prioPkt)).toBeNull();
     expect(extractSacnDmxChannels(Buffer.alloc(80))).toBeNull();
+  });
+
+  it('keeps bidirectional (0xC0) ArtPollReply ports eligible for output monitoring unless inputActive', () => {
+    const reply = Buffer.alloc(212);
+    Buffer.from('Art-Net\0', 'ascii').copy(reply, 0);
+    reply.writeUInt16LE(0x2100, 8);
+    reply[10] = 2;
+    reply[11] = 0;
+    reply[12] = 0;
+    reply[13] = 20;
+    reply[173] = 2;
+    // Port 0: 0xC0 leaving GoodInput=0x00 with idle GoodOutput=0x00 -> still monitorable as output
+    reply[174] = 0xc0;
+    reply[178] = 0x00;
+    reply[182] = 0x00;
+    // Port 1: 0xC0 actively receiving DMX input (GoodInput=0x80) -> input-only
+    reply[175] = 0xc0;
+    reply[179] = 0x80;
+    reply[183] = 0x00;
+    const parsed = parseArtNet(reply);
+    expect(parsed?.type).toBe('pollreply');
+    if (parsed?.type === 'pollreply') {
+      expect(parsed.ports[0]).toMatchObject({ canOutput: true, canInput: true, outputActive: false });
+      expect(parsed.ports[1]).toMatchObject({ canOutput: false, canInput: true, inputActive: true });
+    }
+  });
+
+  it('requires compatible PSN subchunk IDs when hasSubchunks is set', () => {
+    const validData = Buffer.alloc(12);
+    validData.writeUInt16LE(0x6755, 0);
+    validData.writeUInt16LE(0x8008, 2); // root header len = 8 bytes (bytes 4..11)
+    validData.writeUInt16LE(0x0001, 4); // tracker list subchunk (valid for data 0x6755)
+    validData.writeUInt16LE(0x8004, 6); // subchunk len = 4, hasSubchunks = true
+    validData.writeUInt16LE(0x0000, 8); // tracker 0 id
+    validData.writeUInt16LE(0x0000, 10); // tracker 0 len = 0
+    expect(parsePsn(validData)).toMatchObject({ type: 'data', trackers: 1 });
+
+    const mismatched = Buffer.from(validData);
+    mismatched.writeUInt16LE(0x0002, 4); // info subchunk ID inside 0x6755 data packet -> trackers skipped
+    expect(parsePsn(mismatched)).toMatchObject({ type: 'data', trackers: 0 });
   });
 });

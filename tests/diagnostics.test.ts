@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { evaluateDiagnostics } from '../src/main/engine/diagnostics';
 import { isLightingConsoleDevice } from '../src/main/engine/classifier';
-import { classifyProtocolListener, filterFindingsForRigProfile } from '../src/shared/alerts';
+import {
+  classifyProtocolListener,
+  filterFindingsForRigProfile,
+  partitionDismissibleFindings,
+} from '../src/shared/alerts';
 import type {
   DiscoveredDevice,
   NetworkInterfaceInfo,
@@ -525,5 +529,82 @@ describe('evaluateDiagnostics', () => {
     );
     expect(lightingFiltered.some((f) => f.id === 'sound-ptp-stopped')).toBe(false);
     expect(lightingFiltered.some((f) => f.id === 'sound-dante-offline')).toBe(true);
+  });
+
+  it('classifies partial bind errors, unbound stopped listeners, word-boundary errors, and deduplicates partitioned findings', () => {
+    expect(
+      classifyProtocolListener({
+        key: 'PTP',
+        where: 'UDP 319/320',
+        dept: 'sound',
+        listening: true,
+        rate: 0,
+        total: 0,
+        age: null,
+        sources: [],
+        ops: {},
+        errors: ['UDP 320: Connection refused'],
+      }),
+    ).toMatchObject({ state: 'error', label: 'BLOCKED' });
+
+    expect(
+      classifyProtocolListener({
+        key: 'OSC',
+        where: 'UDP 8000',
+        dept: 'lighting',
+        listening: false,
+        rate: 0,
+        total: 0,
+        age: null,
+        sources: [],
+        ops: {},
+        errors: [],
+      }),
+    ).toMatchObject({ state: 'stopped', label: 'STOPPED' });
+
+    const dedup = partitionDismissibleFindings([
+      { id: 'dup-id', category: 'devices', severity: 'warn', title: 'Warn', summary: 's', why: 'w', remediation: [] },
+      { id: 'dup-id', category: 'devices', severity: 'problem', title: 'Problem', summary: 's', why: 'w', remediation: [] },
+    ]);
+    expect(dedup.all).toHaveLength(1);
+    expect(dedup.all[0].severity).toBe('problem');
+  });
+
+  it('ignores stale DMX merge flags and PTP clock warnings when devices are offline', () => {
+    const iface = makeIface();
+    const offlineNode = makeDevice({
+      ip: '10.0.0.40',
+      online: false,
+      artnet: {
+        shortName: 'Node40',
+        longName: 'Node 40',
+        nodeReport: '',
+        style: 'node',
+        oem: 0,
+        esta: 0,
+        mac: null,
+        ports: [
+          { port: 1, bindIndex: 1, canOutput: true, canInput: false, portType: 0x80, outUniverse: 1, inUniverse: 0, outputActive: true, merging: true, outputSacn: false, inputActive: false },
+        ],
+        lastReply: 1000,
+      },
+    });
+    const offlineDante = makeDevice({
+      ip: '10.0.0.41',
+      online: false,
+      danteOffline: true,
+      dante: { name: 'Desk', model: 'Rio', manufacturer: 'Yamaha', lastSeen: 1000 },
+    });
+
+    const res = evaluateDiagnostics({
+      iface,
+      allInterfaces: [iface],
+      devices: [offlineNode, offlineDante],
+      portChecks: cleanPorts,
+      scan: cleanScan,
+      ptpClocks: [],
+    });
+    expect(res.findings.some((f) => f.id.includes('merging'))).toBe(false);
+    expect(res.findings.some((f) => f.id === 'sound-no-ptp')).toBe(false);
   });
 });

@@ -337,8 +337,9 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                         defaultValue={dev.label || ''}
                         title={dev.displayName}
                         onBlur={(e) => {
-                          if (e.target.value !== dev.label) {
-                            onUpdateLabel(dev.ip, e.target.value);
+                          const trimmed = e.target.value.trim();
+                          if (trimmed !== (dev.label || '').trim()) {
+                            onUpdateLabel(dev.ip, trimmed);
                           }
                         }}
                         onKeyDown={(e) => {

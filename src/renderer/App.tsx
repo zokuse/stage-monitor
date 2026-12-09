@@ -137,6 +137,37 @@ function readStoredString(key: string): string {
   }
 }
 
+function readStoredVendorOverrides(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem('sm.vendorOverrides');
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof k === 'string' && typeof v === 'string') {
+        const clean = v.trim().slice(0, 64);
+        if (clean) out[k.toLowerCase()] = clean;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredVendorOverrides(overrides: Record<string, string>): void {
+  try {
+    if (Object.keys(overrides).length === 0) {
+      localStorage.removeItem('sm.vendorOverrides');
+    } else {
+      localStorage.setItem('sm.vendorOverrides', JSON.stringify(overrides));
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function nicSelectionKey(nic: Pick<NetworkInterfaceInfo, 'name' | 'address'>): string {
   return `${nic.name}|${nic.address}`;
 }
@@ -219,7 +250,16 @@ export const App: React.FC = () => {
     shows: [],
     templates: [],
   });
+  const currentShowIdRef = useRef<string>('');
+  const showLoadSeqRef = useRef(0);
   const [layout, setLayout] = useState<ShowLayout>(emptyLayout);
+  const [globalVendorOverrides, setGlobalVendorOverrides] = useState<Record<string, string>>(() =>
+    readStoredVendorOverrides(),
+  );
+  const effectiveVendorOverrides = useMemo(
+    () => ({ ...globalVendorOverrides, ...(layout.vendorOverrides || {}) }),
+    [globalVendorOverrides, layout.vendorOverrides],
+  );
   const saveTimerRef = useRef<number | null>(null);
   const latestLayoutRef = useRef<ShowLayout>(emptyLayout());
   const layoutDirtyRef = useRef(false);
@@ -271,7 +311,8 @@ export const App: React.FC = () => {
     }
     if (layoutDirtyRef.current && window.stageMonitor) {
       layoutDirtyRef.current = false;
-      await window.stageMonitor.shows.saveLayout(latestLayoutRef.current).catch(() => {});
+      const showId = currentShowIdRef.current || undefined;
+      await window.stageMonitor.shows.saveLayout(latestLayoutRef.current, showId).catch(() => {});
     }
   }, []);
 
@@ -329,6 +370,7 @@ export const App: React.FC = () => {
 
   const refreshShowsAndLayout = useCallback(async () => {
     if (!window.stageMonitor) return;
+    const seq = ++showLoadSeqRef.current;
     if (saveTimerRef.current) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -338,6 +380,8 @@ export const App: React.FC = () => {
         window.stageMonitor.shows.list(),
         window.stageMonitor.shows.loadLayout(),
       ]);
+      if (seq !== showLoadSeqRef.current) return;
+      currentShowIdRef.current = listRes.currentId;
       setShowsData(listRes);
       const nextLayout = normalizeClientLayout(loadedLayout);
       const mergedLabels: Record<string, string> = { ...(nextLayout.deviceLabels || {}) };
@@ -349,6 +393,12 @@ export const App: React.FC = () => {
       if (Object.keys(mergedLabels).length > 0) {
         nextLayout.deviceLabels = mergedLabels;
       }
+      const storedOverrides = readStoredVendorOverrides();
+      setGlobalVendorOverrides(storedOverrides);
+      const effectiveOverrides: Record<string, string> = {
+        ...storedOverrides,
+        ...(nextLayout.vendorOverrides || {}),
+      };
       latestLayoutRef.current = nextLayout;
       layoutDirtyRef.current = false;
       alertHydratedRef.current = false;
@@ -356,7 +406,11 @@ export const App: React.FC = () => {
       setLayout(nextLayout);
       syncSwitchTargets(nextLayout);
       void window.stageMonitor
-        .syncShowMeta(nextLayout.watchedIps || [], nextLayout.deviceLabels || {})
+        .syncShowMeta(
+          nextLayout.watchedIps || [],
+          nextLayout.deviceLabels || {},
+          effectiveOverrides,
+        )
         .catch(() => {});
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load shows and layout');
@@ -547,10 +601,11 @@ export const App: React.FC = () => {
       if (saveTimerRef.current) {
         window.clearTimeout(saveTimerRef.current);
       }
+      const targetShowId = currentShowIdRef.current || undefined;
       saveTimerRef.current = window.setTimeout(() => {
         saveTimerRef.current = null;
         layoutDirtyRef.current = false;
-        void window.stageMonitor.shows.saveLayout(clean).catch(() => {});
+        void window.stageMonitor.shows.saveLayout(clean, targetShowId).catch(() => {});
       }, 350);
     },
     [syncSwitchTargets],
@@ -658,62 +713,85 @@ export const App: React.FC = () => {
 
       if (!alreadyOnSameAdapter) {
         timecodeManager.clearArtTimecode();
-        const started = await window.stageMonitor.startMonitor(selectedName, options);
-        if (!started.ok) {
+        try {
+          const started = await window.stageMonitor.startMonitor(selectedName, options);
+          if (scanSeq !== scanSeqRef.current) {
+            if (started.ok) {
+              void window.stageMonitor.stopMonitor().catch(() => {});
+            }
+            return;
+          }
+          if (!started.ok) {
+            monitorOptsRef.current = null;
+            setSnapshot((prev) => {
+              const next = prev ? { ...prev, running: false, scan: null } : prev;
+              latestSnapshotRef.current = next;
+              return next;
+            });
+            setErrorMsg(started.error || 'Could not start network monitor');
+            setView('setup');
+            return;
+          }
+          monitorOptsRef.current = { oscPorts: oscKey, sacnUniverses: sacnLimit };
+
+          if (started.iface) {
+            void window.stageMonitor.shows.setNetwork(
+              `${started.iface.network}/${started.iface.prefix}`,
+              currentShowIdRef.current || undefined,
+            );
+          }
+
+          const tcSnap = timecodeManager.getSnapshot();
+          lastTcJsonRef.current = JSON.stringify(tcSnap);
+          void window.stageMonitor.setTimecodeState(tcSnap).catch(() => {});
+        } catch (err) {
+          if (scanSeq !== scanSeqRef.current) return;
           monitorOptsRef.current = null;
           setSnapshot((prev) => {
-            const next = prev ? { ...prev, running: false } : prev;
+            const next = prev ? { ...prev, running: false, scan: null } : prev;
             latestSnapshotRef.current = next;
             return next;
           });
-          if (scanSeq === scanSeqRef.current) {
-            setErrorMsg(started.error || 'Could not start network monitor');
-            setView('setup');
-          }
+          setErrorMsg(err instanceof Error ? err.message : 'Could not start network monitor');
+          setView('setup');
           return;
         }
-        monitorOptsRef.current = { oscPorts: oscKey, sacnUniverses: sacnLimit };
+      }
 
-        if (started.iface) {
-          void window.stageMonitor.shows.setNetwork(
-            `${started.iface.network}/${started.iface.prefix}`,
-          );
+      try {
+        const result = await window.stageMonitor.runCheck(options);
+        if (scanSeq !== scanSeqRef.current || result.canceled) {
+          return;
+        }
+        if (!result.ok || !result.snapshot) {
+          setErrorMsg(result.error || 'Pre-show check failed');
+          setView('setup');
+          return;
         }
 
-        const tcSnap = timecodeManager.getSnapshot();
-        lastTcJsonRef.current = JSON.stringify(tcSnap);
-        void window.stageMonitor.setTimecodeState(tcSnap).catch(() => {});
+        setSnapshot(result.snapshot);
+        latestSnapshotRef.current = result.snapshot;
+        const curLayout = latestLayoutRef.current;
+        const rackIssues = evaluateRackIssues(result.snapshot, curLayout);
+        const baseDiffs = curLayout.baseline
+          ? evaluateBaselineDiff(result.snapshot, curLayout.baseline)
+          : [];
+        const postSev = partitionDismissibleFindings(
+          filterFindingsForRigProfile(
+            [...result.snapshot.findings, ...rackIssues, ...baseDiffs],
+            rigProfileRef.current,
+          ),
+          curLayout.dismissedWarnings,
+        ).overallSeverity;
+        if (returnView === 'devices') {
+          setView('devices');
+        } else {
+          setView(postSev === 'ok' ? 'map' : 'results');
+        }
+      } catch (err) {
         if (scanSeq !== scanSeqRef.current) return;
-      }
-
-      const result = await window.stageMonitor.runCheck(options);
-      if (scanSeq !== scanSeqRef.current || result.canceled) {
-        return;
-      }
-      if (!result.ok || !result.snapshot) {
-        setErrorMsg(result.error || 'Pre-show check failed');
+        setErrorMsg(err instanceof Error ? err.message : 'Pre-show check failed');
         setView('setup');
-        return;
-      }
-
-      setSnapshot(result.snapshot);
-      latestSnapshotRef.current = result.snapshot;
-      const curLayout = latestLayoutRef.current;
-      const rackIssues = evaluateRackIssues(result.snapshot, curLayout);
-      const baseDiffs = curLayout.baseline
-        ? evaluateBaselineDiff(result.snapshot, curLayout.baseline)
-        : [];
-      const postSev = partitionDismissibleFindings(
-        filterFindingsForRigProfile(
-          [...result.snapshot.findings, ...rackIssues, ...baseDiffs],
-          rigProfileRef.current,
-        ),
-        curLayout.dismissedWarnings,
-      ).overallSeverity;
-      if (returnView === 'devices') {
-        setView('devices');
-      } else {
-        setView(postSev === 'ok' ? 'map' : 'results');
       }
     },
     [selectedName],
@@ -812,6 +890,36 @@ export const App: React.FC = () => {
     void window.stageMonitor?.openDeviceWebUi(ip).catch(() => {});
   }, []);
 
+  const handleSetVendorOverride = useCallback(
+    async (keysToClear: string[], targetKey: string | null, vendor: string) => {
+      const clean = vendor.trim().slice(0, 64);
+      const cur = latestLayoutRef.current;
+      const nextLayoutMap = { ...(cur.vendorOverrides || {}) };
+      const nextGlobalMap = readStoredVendorOverrides();
+      for (const k of keysToClear) {
+        const lower = k.toLowerCase();
+        delete nextLayoutMap[lower];
+        delete nextGlobalMap[lower];
+      }
+      if (targetKey && clean) {
+        const lower = targetKey.toLowerCase();
+        nextLayoutMap[lower] = clean;
+        nextGlobalMap[lower] = clean;
+      }
+      writeStoredVendorOverrides(nextGlobalMap);
+      setGlobalVendorOverrides(nextGlobalMap);
+      handleLayoutChange({
+        ...cur,
+        vendorOverrides: Object.keys(nextLayoutMap).length > 0 ? nextLayoutMap : undefined,
+      });
+      const effective = { ...nextGlobalMap, ...nextLayoutMap };
+      await window.stageMonitor
+        .syncShowMeta(cur.watchedIps || [], cur.deviceLabels || {}, effective)
+        .catch(() => {});
+    },
+    [handleLayoutChange],
+  );
+
   const handleRestoreWarning = useCallback(
     (findingId: string) => {
       const cur = latestLayoutRef.current;
@@ -885,7 +993,10 @@ export const App: React.FC = () => {
           ? [
               'Timestamp,Severity,Message',
               ...events.map((ev) => {
-                const esc = (s: string) => `"${s.replace(/"/g, '""')}"`;
+                const esc = (s: string) => {
+                  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+                  return `"${safe.replace(/"/g, '""')}"`;
+                };
                 return `${esc(new Date(ev.timestamp).toISOString())},${esc(ev.severity)},${esc(ev.message)}`;
               }),
             ].join('\n')
@@ -1037,6 +1148,7 @@ export const App: React.FC = () => {
           showId={showsData.currentId}
           snapshot={snapshot}
           layout={layout}
+          vendorOverrides={effectiveVendorOverrides}
           activeShowName={activeShowName}
           alertMuted={alertMuted}
           onToggleAlertMuted={handleToggleAlertMuted}
@@ -1049,6 +1161,9 @@ export const App: React.FC = () => {
           focusIpRequest={mapFocusIp}
           onToggleWatch={(ip, w) => void handleToggleWatch(ip, w)}
           onUpdateLabel={(ip, l) => void handleUpdateLabel(ip, l)}
+          onSetVendorOverride={(clearKeys, key, vendor) =>
+            void handleSetVendorOverride(clearKeys, key, vendor)
+          }
           onOpenWebUi={handleOpenWebUi}
           onInspectDmx={setDmxTarget}
           onOpenTimecode={() => setTcModalOpen(true)}
@@ -1063,7 +1178,13 @@ export const App: React.FC = () => {
                 const listRes = await window.stageMonitor.shows.list();
                 setShowsData(listRes);
                 showToast(`Saved template "${tplName}"`);
-              });
+              })
+              .catch((err) =>
+                showToast({
+                  message: err instanceof Error ? err.message : String(err),
+                  tone: 'problem',
+                }),
+              );
           }}
           onNotify={showToast}
           onExitShowMode={() => void window.stageMonitor.setShowMode(false)}
@@ -1094,58 +1215,96 @@ export const App: React.FC = () => {
           currentLayout={layout}
           onRefreshShows={refreshShowsAndLayout}
           onOpenShow={async (id) => {
-            await flushPendingLayout();
-            await window.stageMonitor.shows.open(id);
-            await refreshShowsAndLayout();
-            showToast('Switched active show');
+            try {
+              await flushPendingLayout();
+              await window.stageMonitor.shows.open(id);
+              await refreshShowsAndLayout();
+              showToast('Switched active show');
+            } catch (err) {
+              showToast({ message: err instanceof Error ? err.message : String(err), tone: 'problem' });
+            }
           }}
           onCreateShow={async (name, initLayout) => {
-            await flushPendingLayout();
-            await window.stageMonitor.shows.create(name, initLayout);
-            await refreshShowsAndLayout();
-            showToast(`Created "${name}"`);
+            try {
+              await flushPendingLayout();
+              await window.stageMonitor.shows.create(name, initLayout);
+              await refreshShowsAndLayout();
+              showToast(`Created "${name}"`);
+            } catch (err) {
+              showToast({ message: err instanceof Error ? err.message : String(err), tone: 'problem' });
+            }
           }}
           onRenameShow={async (id, name) => {
-            await flushPendingLayout();
-            await window.stageMonitor.shows.rename(id, name);
-            await refreshShowsAndLayout();
+            try {
+              await flushPendingLayout();
+              await window.stageMonitor.shows.rename(id, name);
+              await refreshShowsAndLayout();
+            } catch (err) {
+              showToast({ message: err instanceof Error ? err.message : String(err), tone: 'problem' });
+            }
           }}
           onDeleteShow={async (id) => {
-            await window.stageMonitor.shows.remove(id);
-            await refreshShowsAndLayout();
+            try {
+              await window.stageMonitor.shows.remove(id);
+              const listRes = await window.stageMonitor.shows.list();
+              setShowsData(listRes);
+            } catch (err) {
+              showToast({ message: err instanceof Error ? err.message : String(err), tone: 'problem' });
+            }
           }}
           onExportShow={async () => {
-            await flushPendingLayout();
-            const res = await window.stageMonitor.shows.exportShow();
-            if (res.saved) showToast('Exported .stagemonitor show file');
+            try {
+              await flushPendingLayout();
+              const res = await window.stageMonitor.shows.exportShow();
+              if (res.saved) showToast('Exported .stagemonitor show file');
+            } catch (err) {
+              showToast({ message: err instanceof Error ? err.message : String(err), tone: 'problem' });
+            }
           }}
           onImportShow={async () => {
-            await flushPendingLayout();
-            const res = await window.stageMonitor.shows.importShow();
-            if (res?.id) {
-              await refreshShowsAndLayout();
-              showToast('Imported show');
-            } else if (res?.error) {
-              showToast({ message: res.error, tone: 'problem' });
+            try {
+              await flushPendingLayout();
+              const res = await window.stageMonitor.shows.importShow();
+              if (res?.id) {
+                await refreshShowsAndLayout();
+                showToast('Imported show');
+              } else if (res?.error) {
+                showToast({ message: res.error, tone: 'problem' });
+              }
+            } catch (err) {
+              showToast({ message: err instanceof Error ? err.message : String(err), tone: 'problem' });
             }
           }}
           onSaveTemplate={async (name, tplLayout) => {
-            await flushPendingLayout();
-            await window.stageMonitor.shows.saveTemplate(name, tplLayout);
-            const listRes = await window.stageMonitor.shows.list();
-            setShowsData(listRes);
-            showToast(`Saved template "${name}"`);
+            try {
+              await flushPendingLayout();
+              await window.stageMonitor.shows.saveTemplate(name, tplLayout);
+              const listRes = await window.stageMonitor.shows.list();
+              setShowsData(listRes);
+              showToast(`Saved template "${name}"`);
+            } catch (err) {
+              showToast({ message: err instanceof Error ? err.message : String(err), tone: 'problem' });
+            }
           }}
           onCreateFromTemplate={async (tplId, name) => {
-            await flushPendingLayout();
-            const tplLayout = await window.stageMonitor.shows.getTemplate(tplId);
-            await window.stageMonitor.shows.create(name, tplLayout);
-            await refreshShowsAndLayout();
-            showToast(`Created show from template`);
+            try {
+              await flushPendingLayout();
+              const tplLayout = await window.stageMonitor.shows.getTemplate(tplId);
+              await window.stageMonitor.shows.create(name, tplLayout);
+              await refreshShowsAndLayout();
+              showToast(`Created show from template`);
+            } catch (err) {
+              showToast({ message: err instanceof Error ? err.message : String(err), tone: 'problem' });
+            }
           }}
           onDeleteTemplate={async (tplId) => {
-            await window.stageMonitor.shows.deleteTemplate(tplId);
-            await refreshShowsAndLayout();
+            try {
+              await window.stageMonitor.shows.deleteTemplate(tplId);
+              const listRes = await window.stageMonitor.shows.list();
+              setShowsData(listRes);
+            } catch (err) {
+              showToast({ message: err instanceof Error ? err.message : String(err), tone: 'problem' });
+            }
           }}
         />
       )}

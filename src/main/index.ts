@@ -21,7 +21,7 @@ import type {
   TimecodeSnapshot,
 } from '../shared/types';
 import { NetworkMonitor } from './engine/monitor';
-import { isValidIpv4, listInterfaces, warmOuiCache } from './engine/netinfo';
+import { isUsablePeerIpv4, isValidIpv4, listInterfaces, warmOuiCache } from './engine/netinfo';
 import { buildPdfHtmlReport, buildTextReport } from './report';
 import { ShowStore, stripLayoutSecrets } from './shows';
 import { AppUpdaterManager } from './updater';
@@ -183,8 +183,13 @@ function bootstrapMain(): void {
     });
 
     win.webContents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:\/\//i.test(url)) {
-        void shell.openExternal(url);
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          void shell.openExternal(parsed.toString()).catch(() => {});
+        }
+      } catch {
+        // ignore invalid URL
       }
       return { action: 'deny' };
     });
@@ -193,12 +198,18 @@ function bootstrapMain(): void {
       event.preventDefault();
     });
 
+    win.webContents.on('did-start-navigation', (_e, _url, _isInPlace, isMainFrame) => {
+      if (isMainFrame) {
+        monitor.unsubscribeDmx();
+      }
+    });
+
     win.webContents.on('preload-error', (_e, preloadPath, err) => {
       logRuntimeError('preload-error', `${preloadPath}: ${err?.stack || err?.message || err}`);
     });
 
-    win.webContents.on('did-fail-load', (_e, code, desc, url) => {
-      if (code === -3) return; // aborted navigation
+    win.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
+      if (!isMainFrame || code === -3) return; // only handle main-frame non-aborted navigation errors
       logRuntimeError('did-fail-load', `${code} ${desc} (${url})`);
       if (!devUrl && reloadAttempts < 1 && !win.isDestroyed()) {
         reloadAttempts++;
@@ -218,6 +229,7 @@ function bootstrapMain(): void {
     });
 
     win.webContents.on('render-process-gone', (_e, details) => {
+      monitor.unsubscribeDmx();
       logRuntimeError('render-process-gone', JSON.stringify(details));
       if (details.reason !== 'clean-exit' && reloadAttempts < 2 && !win.isDestroyed()) {
         reloadAttempts++;
@@ -289,24 +301,54 @@ function bootstrapMain(): void {
   });
 
   app.whenReady().then(() => {
-    // Permit MIDI (MTC) and microphone/audio input (LTC) only.
-    const allowedPerms = new Set(['midi', 'midiSysex', 'media']);
-    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
-      callback(allowedPerms.has(permission));
+    // Permit MIDI (MTC) and microphone/audio-only input (LTC) strictly on the main window.
+    const midiPerms = new Set(['midi', 'midiSysex']);
+    session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+      if (wc !== mainWindow?.webContents) {
+        callback(false);
+        return;
+      }
+      if (midiPerms.has(permission)) {
+        callback(true);
+        return;
+      }
+      if (permission === 'media') {
+        const types = (details as { mediaTypes?: string[] } | undefined)?.mediaTypes;
+        callback(Array.isArray(types) ? types.length > 0 && types.every((t) => t === 'audio') : false);
+        return;
+      }
+      callback(false);
     });
-    session.defaultSession.setPermissionCheckHandler((_wc, permission) =>
-      allowedPerms.has(permission),
-    );
+    session.defaultSession.setPermissionCheckHandler((wc, permission, _origin, details) => {
+      if (wc !== mainWindow?.webContents) return false;
+      if (midiPerms.has(permission)) return true;
+      if (permission === 'media') {
+        const mediaType = (details as { mediaType?: string } | undefined)?.mediaType;
+        return mediaType === undefined || mediaType === 'audio';
+      }
+      return false;
+    });
 
     const devUrl = process.env.VITE_DEV_SERVER_URL;
+    let devHttpOrigin = '';
+    let devWsOrigin = '';
+    if (devUrl) {
+      try {
+        const u = new URL(devUrl);
+        devHttpOrigin = u.origin;
+        devWsOrigin = `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}`;
+      } catch {
+        // ignore invalid VITE_DEV_SERVER_URL
+      }
+    }
     session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-      if (!/^https?:\/\//i.test(details.url)) {
+      if (!/^(?:https?:|file:)/i.test(details.url)) {
         callback({ responseHeaders: details.responseHeaders });
         return;
       }
-      const isDevServer = Boolean(devUrl && details.url.startsWith(devUrl));
+      const isDevServer = Boolean(devUrl && details.url.startsWith(devUrl) && devHttpOrigin);
       const csp = isDevServer
-        ? "default-src 'self' http://127.0.0.1:5173 ws://127.0.0.1:5173; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' blob:; worker-src blob:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob: http://127.0.0.1:5173 ws://127.0.0.1:5173"
+        ? `default-src 'self' ${devHttpOrigin} ${devWsOrigin}; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' blob:; worker-src blob:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob: ${devHttpOrigin} ${devWsOrigin}`
         : "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' blob:; worker-src blob:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:";
       callback({
         responseHeaders: {
@@ -397,13 +439,22 @@ function bootstrapMain(): void {
     monitor.setDeviceLabel(String(ip || ''), String(label || '')),
   );
 
-  ipcMain.handle('device:syncMeta', (_event, watchedIps: string[], deviceLabels: Record<string, string>) => {
-    monitor.syncShowMeta(
-      Array.isArray(watchedIps) ? watchedIps : [],
-      deviceLabels && typeof deviceLabels === 'object' ? deviceLabels : {},
-    );
-    return true;
-  });
+  ipcMain.handle(
+    'device:syncMeta',
+    (
+      _event,
+      watchedIps: string[],
+      deviceLabels: Record<string, string>,
+      vendorOverrides?: Record<string, string>,
+    ) => {
+      monitor.syncShowMeta(
+        Array.isArray(watchedIps) ? watchedIps : [],
+        deviceLabels && typeof deviceLabels === 'object' ? deviceLabels : {},
+        vendorOverrides && typeof vendorOverrides === 'object' ? vendorOverrides : undefined,
+      );
+      return true;
+    },
+  );
 
   ipcMain.handle('device:rackIps', (_event, ips: string[]) =>
     monitor.setRackIps(Array.isArray(ips) ? ips : []),
@@ -411,9 +462,13 @@ function bootstrapMain(): void {
 
   ipcMain.handle('device:openWebUi', async (_event, rawIp: string) => {
     const ip = String(rawIp || '').trim();
-    if (!isValidIpv4(ip)) return false;
-    await shell.openExternal(`http://${ip}`);
-    return true;
+    if (!isValidIpv4(ip) || !isUsablePeerIpv4(ip)) return false;
+    try {
+      await shell.openExternal(`http://${ip}`);
+      return true;
+    } catch {
+      return false;
+    }
   });
 
   ipcMain.handle('app:showMode', (_event, enabled: boolean) => {
@@ -502,9 +557,13 @@ function bootstrapMain(): void {
   ipcMain.handle('shows:open', (_e, id: string) => getStore().open(id));
   ipcMain.handle('shows:rename', (_e, id: string, name: string) => getStore().rename(id, name));
   ipcMain.handle('shows:delete', (_e, id: string) => getStore().remove(id));
-  ipcMain.handle('shows:network', (_e, network: string) => getStore().setNetwork(network));
+  ipcMain.handle('shows:network', (_e, network: string, showId?: string) =>
+    getStore().setNetwork(network, typeof showId === 'string' ? showId : undefined),
+  );
   ipcMain.handle('layout:load', () => getStore().loadLayout());
-  ipcMain.handle('layout:save', (_e, layout: ShowLayout) => getStore().saveLayout(layout));
+  ipcMain.handle('layout:save', (_e, layout: ShowLayout, showId?: string) =>
+    getStore().saveLayout(layout, typeof showId === 'string' ? showId : undefined),
+  );
   ipcMain.handle('shows:export', () => getStore().exportCurrentShow(mainWindow));
   ipcMain.handle('shows:import', () => getStore().importShow(mainWindow));
   ipcMain.handle('templates:save', (_e, name: string, layout: ShowLayout) =>
@@ -543,7 +602,7 @@ function bootstrapMain(): void {
     if (!sub || (sub.protocol !== 'artnet' && sub.protocol !== 'sacn')) return false;
     const uni = Number(sub.universe);
     const minUni = sub.protocol === 'sacn' ? 1 : 0;
-    const maxUni = sub.protocol === 'sacn' ? 63999 : 65535;
+    const maxUni = sub.protocol === 'sacn' ? 63999 : 32767;
     if (!Number.isInteger(uni) || uni < minUni || uni > maxUni) return false;
     const src = typeof sub.src === 'string' && sub.src.trim() ? sub.src.trim() : undefined;
     const cid = typeof sub.cid === 'string' && sub.cid.trim() ? sub.cid.trim() : undefined;
@@ -596,16 +655,22 @@ function bootstrapMain(): void {
     }
   });
 
+  let pdfTempSeq = 0;
   ipcMain.handle('report:export', async (_event, format: ReportFormat) => {
     if (!mainWindow || mainWindow.isDestroyed()) {
       return { saved: false, error: 'Window unavailable' };
     }
 
-    const snap = monitor.snapshot();
+    const fmt: ReportFormat = format === 'pdf' || format === 'json' ? format : 'txt';
+    const rawSnap = monitor.snapshot();
+    const snap = {
+      ...rawSnap,
+      devices: rawSnap.devices.map(({ snmpCommunity: _omitted, ...d }) => d),
+    };
     const layout = stripLayoutSecrets(getStore().loadLayout());
-    const ext = format === 'pdf' ? 'pdf' : format === 'json' ? 'json' : 'txt';
+    const ext = fmt;
     const filterName =
-      format === 'pdf' ? 'PDF Document' : format === 'json' ? 'JSON Data' : 'Text Report';
+      fmt === 'pdf' ? 'PDF Document' : fmt === 'json' ? 'JSON Data' : 'Text Report';
 
     const result = await dialog.showSaveDialog(mainWindow, {
       title: `Export StageMonitor Report (${ext.toUpperCase()})`,
@@ -618,12 +683,15 @@ function bootstrapMain(): void {
     }
 
     try {
-      if (format === 'json') {
+      if (fmt === 'json') {
         fs.writeFileSync(result.filePath, JSON.stringify({ snapshot: snap, layout }, null, 2), 'utf8');
-      } else if (format === 'txt') {
+      } else if (fmt === 'txt') {
         fs.writeFileSync(result.filePath, buildTextReport(snap, layout), 'utf8');
       } else {
-        const tmpHtml = path.join(app.getPath('userData'), 'report-render.html');
+        const tmpHtml = path.join(
+          app.getPath('userData'),
+          `report-render-${process.pid}-${Date.now()}-${++pdfTempSeq}.html`,
+        );
         fs.writeFileSync(tmpHtml, buildPdfHtmlReport(snap, layout), 'utf8');
         const pdfWin = new BrowserWindow({
           show: false,

@@ -186,6 +186,61 @@ export function normalizeMac(raw: string): string | null {
   return normalized;
 }
 
+/**
+ * Normalizes a MAC override map key into either a 3-byte OUI prefix (`xx:xx:xx`)
+ * or a full 6-byte MAC address (`xx:xx:xx:xx:xx:xx`).
+ */
+export function normalizeMacOverrideKey(raw: string): string | null {
+  const full = normalizeMac(raw);
+  if (full) return full;
+  const cleaned = raw.trim().toLowerCase();
+  const hexOnly = cleaned.replace(/[:-]/g, '');
+  if (!/^[0-9a-f]{6}$/.test(hexOnly)) return null;
+  if (hexOnly === '000000' || hexOnly === 'ffffff') return null;
+  if (cleaned.includes(':') || cleaned.includes('-')) {
+    const parts = cleaned.split(/[:-]/);
+    if (parts.length !== 3 || !parts.every((p) => /^[0-9a-f]{2}$/.test(p))) {
+      return null;
+    }
+  }
+  return `${hexOnly.slice(0, 2)}:${hexOnly.slice(2, 4)}:${hexOnly.slice(4, 6)}`;
+}
+
+/**
+ * Resolves a device's vendor name with custom exact-MAC and 3-byte OUI prefix
+ * overrides taking precedence over randomized-MAC markers and IEEE `oui-data`.
+ */
+export function resolveDeviceVendor(
+  mac: string | null | undefined,
+  vendorOverrides?: Map<string, string> | Record<string, string>,
+  isSelf = false,
+): { vendor: string | null; isRandomMac: boolean; overridden: boolean } {
+  if (!mac) return { vendor: null, isRandomMac: false, overridden: false };
+  const norm = normalizeMac(mac);
+  const isRandomMac = isLocallyAdministeredMac(norm);
+
+  if (norm && vendorOverrides) {
+    const getOverride = (key: string): string | undefined =>
+      vendorOverrides instanceof Map ? vendorOverrides.get(key) : vendorOverrides[key];
+    const exact = getOverride(norm);
+    if (exact) {
+      return { vendor: exact, isRandomMac, overridden: true };
+    }
+    const ouiPrefix = norm.slice(0, 8);
+    const prefix = getOverride(ouiPrefix);
+    if (prefix) {
+      return { vendor: prefix, isRandomMac, overridden: true };
+    }
+  }
+
+  const vendor = isRandomMac
+    ? isSelf
+      ? 'Locally administered MAC'
+      : 'Private / Randomized MAC'
+    : lookupVendor(norm);
+  return { vendor, isRandomMac, overridden: false };
+}
+
 export function isLocallyAdministeredMac(mac: string | null | undefined): boolean {
   if (!mac) return false;
   const norm = normalizeMac(mac);
@@ -328,11 +383,11 @@ export function parsePingLatency(stdout: string): number | null {
   const ltMatch = stdout.match(/(?:time|waktu|zeit|temps|tiempo|tempo)?\s*<\s*1\s*(?:ms|md)\b/i);
   if (ltMatch) return 1;
   const namedMatch = stdout.match(
-    /(?:time|waktu|zeit|temps|tiempo|tempo)\s*[=:]\s*([\d.]+)\s*(?:ms|md)\b/i,
+    /(?:time|waktu|zeit|temps|tiempo|tempo)\s*[=:]\s*([\d.,]+)\s*(?:ms|md)\b/i,
   );
-  const genericMatch = namedMatch || stdout.match(/[=:]\s*([\d.]+)\s*(?:ms|md)\b/i);
+  const genericMatch = namedMatch || stdout.match(/[=:]\s*([\d.,]+)\s*(?:ms|md)\b/i);
   if (!genericMatch) return null;
-  const value = Number(genericMatch[1]);
+  const value = Number(genericMatch[1].replace(',', '.'));
   return Number.isFinite(value) ? Math.round(value * 10) / 10 : null;
 }
 
@@ -434,7 +489,7 @@ export function parseArpOutput(stdout: string): ArpEntry[] {
     if (unixMatch) {
       const mac = normalizeMac(unixMatch[2]);
       if (mac) {
-        const key = `${unixMatch[1]}|${mac}`;
+        const key = `${unixMatch[3] || ''}|${unixMatch[1]}|${mac}`;
         if (!seenPairs.has(key)) {
           seenPairs.add(key);
           entries.push({
@@ -454,7 +509,7 @@ export function parseArpOutput(stdout: string): ArpEntry[] {
     if (winMatch) {
       const mac = normalizeMac(winMatch[2]);
       if (mac) {
-        const key = `${winMatch[1]}|${mac}`;
+        const key = `${currentIfaceIp || ''}|${winMatch[1]}|${mac}`;
         if (!seenPairs.has(key)) {
           seenPairs.add(key);
           entries.push({ ip: winMatch[1], mac, interfaceIp: currentIfaceIp });

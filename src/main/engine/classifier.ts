@@ -37,7 +37,10 @@ function shortVendor(v: string | null | undefined): string | null {
   if (!v) return null;
   return (
     v
-      .replace(/,?\s*(Inc|Corp|Corporation|Co|Ltd|LLC|GmbH|AG|SAS|BV|S\.?A\.?|Limited|Technologies|Technology|Electronics|Systems)\.?/gi, '')
+      .replace(
+        /,?\s*\b(?:Corporation|Corp|Inc|Co|Ltd|LLC|GmbH|AG|SAS|BV|Limited|Technologies|Technology|Electronics|Systems|S\.A)(?:\.(?!\w)|\b)/gi,
+        '',
+      )
       .replace(/\s+/g, ' ')
       .trim() || v
   );

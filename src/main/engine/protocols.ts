@@ -144,18 +144,34 @@ export function parseArtNet(buf: Buffer): ParsedArtNet | null {
       const portType = buf[174 + i];
       const goodIn = buf[178 + i];
       const goodOut = buf[182 + i];
+      const hasOutBit = (portType & 0x80) !== 0;
+      const hasInBit = (portType & 0x40) !== 0;
+      const outputActive = (goodOut & 0x80) !== 0;
+      const inputActive = (goodIn & 0x80) !== 0;
+      const inputDisabled = (goodIn & 0x08) !== 0;
+      // Only treat bidirectional (0xC0) ports as input-only statelessly when input is actively
+      // receiving signal (inputActive) while output is idle; nodes leaving GoodInput=0x00 in
+      // output mode continue to report outputDropped when DMX stops. Mode switches (0x80->0xC0 or
+      // inputDisabled 1->0) are handled statefully in NetworkMonitor.
+      const bidirOperatingAsInput =
+        hasOutBit && hasInBit && !outputActive && inputActive;
+      const canOutput =
+        !(inputActive && !outputActive) &&
+        ((hasOutBit && !bidirOperatingAsInput) || (!hasInBit && goodOut !== 0));
+      const canInput = hasInBit || inputActive;
       ports.push({
         port: i,
         bindIndex,
-        canOutput: (portType & 0x80) !== 0 || (portType & 0x40) === 0,
-        canInput: (portType & 0x40) !== 0,
+        canOutput,
+        canInput,
         portType: portType & 0x3f,
         outUniverse: (netSwitch << 8) | (subSwitch << 4) | (buf[190 + i] & 0x0f),
         inUniverse: (netSwitch << 8) | (subSwitch << 4) | (buf[186 + i] & 0x0f),
-        outputActive: (goodOut & 0x80) !== 0,
+        outputActive,
         merging: (goodOut & 0x08) !== 0,
         outputSacn: (goodOut & 0x01) !== 0,
-        inputActive: (goodIn & 0x80) !== 0,
+        inputActive,
+        inputDisabled,
       });
     }
 
@@ -420,11 +436,16 @@ export function parsePsn(buf: Buffer): ParsedPsn | null {
 
     if (out.type === 'info' && chunkId === 0x0001) {
       out.systemName = buf.subarray(body, next).toString('utf8');
-    } else if (chunkId === 0x0002 && hasSubchunks) {
+    } else if (
+      hasSubchunks &&
+      ((out.type === 'info' && chunkId === 0x0002) || (out.type === 'data' && chunkId === 0x0001))
+    ) {
       let trackerOffset = body;
       while (trackerOffset + 4 <= next) {
+        const subLen = buf.readUInt16LE(trackerOffset + 2) & 0x7fff;
+        if (trackerOffset + 4 + subLen > next) break;
         out.trackers++;
-        trackerOffset += 4 + (buf.readUInt16LE(trackerOffset + 2) & 0x7fff);
+        trackerOffset += 4 + subLen;
       }
     }
     offset = next;

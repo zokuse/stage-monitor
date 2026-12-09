@@ -22,6 +22,7 @@ import type {
 } from '../../shared/types';
 import {
   CABLE_SIGNALS,
+  isSwitchTelemetryLive,
   SWATCH_COLORS,
   SWITCH_MODELS,
   switchModelSupportsHttpPoll,
@@ -47,6 +48,10 @@ interface InspectorPanelProps {
   editing: boolean;
   onClose: () => void;
   onCommitLayout: (next: ShowLayout, recordHistory?: boolean) => void;
+  onUpdateLayoutFromLatest?: (
+    updater: (cur: ShowLayout) => ShowLayout | null,
+    recordHistory?: boolean,
+  ) => void;
   onToggleWatch: (ip: string, watched: boolean) => void;
   onUpdateLabel: (ip: string, label: string) => void;
   onOpenWebUi?: (ip: string) => void;
@@ -62,9 +67,7 @@ interface UnitNetworkInputsProps {
   isHttpSwitch: boolean;
   httpUser: string;
   httpPass: string;
-  onCommitIp: (ip: string | undefined) => void;
-  onCommitCommunity: (comm: string) => void;
-  onCommitHttpCreds: (creds: { httpUser?: string; httpPass?: string }) => void;
+  onCommitPatch: (patch: Record<string, unknown>) => void;
 }
 
 const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
@@ -74,9 +77,7 @@ const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
   isHttpSwitch,
   httpUser,
   httpPass,
-  onCommitIp,
-  onCommitCommunity,
-  onCommitHttpCreds,
+  onCommitPatch,
 }) => {
   const [ipDraft, setIpDraft] = useState(linkedIp);
   const [commDraft, setCommDraft] = useState(community);
@@ -84,6 +85,7 @@ const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
   const [passDraft, setPassDraft] = useState(httpPass);
   const [showPass, setShowPass] = useState(false);
   const [ipError, setIpError] = useState<string | null>(null);
+  const skipNextBlurRef = useRef(false);
 
   const draftsRef = useRef({
     ipDraft,
@@ -96,10 +98,7 @@ const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
     httpPass,
     isSnmpSwitch,
     isHttpSwitch,
-    onCommitIp,
-    onCommitCommunity,
-    onCommitHttpCreds,
-    skipFlushOnUnmount: false,
+    onCommitPatch,
   });
 
   useEffect(() => {
@@ -130,39 +129,37 @@ const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
     httpPass,
     isSnmpSwitch,
     isHttpSwitch,
-    onCommitIp,
-    onCommitCommunity,
-    onCommitHttpCreds,
-    skipFlushOnUnmount: draftsRef.current.skipFlushOnUnmount,
+    onCommitPatch,
   };
 
   useEffect(() => {
     const ref = draftsRef;
     return () => {
       const d = ref.current;
-      if (d.skipFlushOnUnmount) return;
+      const patch: Record<string, unknown> = {};
       const trimmedIp = d.ipDraft.trim();
       if (trimmedIp !== d.linkedIp) {
         if (!trimmedIp && d.linkedIp) {
-          d.onCommitIp(undefined);
+          patch.linkedIp = undefined;
         } else {
           const parts = trimmedIp.split('.');
           const valid =
             parts.length === 4 &&
             parts.every((p) => /^\d+$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
           if (valid) {
-            d.onCommitIp(trimmedIp);
+            patch.linkedIp = trimmedIp;
           }
         }
       }
       if (d.isSnmpSwitch && d.commDraft !== d.community) {
-        d.onCommitCommunity(d.commDraft);
+        patch.community = d.commDraft;
       }
       if (d.isHttpSwitch && (d.userDraft !== d.httpUser || d.passDraft !== d.httpPass)) {
-        d.onCommitHttpCreds({
-          httpUser: d.userDraft.trim() || undefined,
-          httpPass: d.passDraft || undefined,
-        });
+        patch.httpUser = d.userDraft.trim() || undefined;
+        patch.httpPass = d.passDraft || undefined;
+      }
+      if (Object.keys(patch).length > 0) {
+        d.onCommitPatch(patch);
       }
     };
   }, []);
@@ -171,7 +168,7 @@ const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
     const trimmed = ipDraft.trim();
     if (!trimmed) {
       setIpError(null);
-      if (linkedIp) onCommitIp(undefined);
+      if (linkedIp) onCommitPatch({ linkedIp: undefined });
       return;
     }
     const parts = trimmed.split('.');
@@ -181,23 +178,24 @@ const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
     if (!valid) {
       setIpError('Invalid IPv4 address');
       setIpDraft(linkedIp);
+      draftsRef.current.ipDraft = linkedIp;
       return;
     }
     setIpError(null);
     if (trimmed !== linkedIp) {
-      onCommitIp(trimmed);
+      onCommitPatch({ linkedIp: trimmed });
     }
   };
 
   const commitComm = () => {
     if (commDraft !== community) {
-      onCommitCommunity(commDraft);
+      onCommitPatch({ community: commDraft });
     }
   };
 
   const commitHttp = (nextUser = userDraft, nextPass = passDraft) => {
     if (nextUser !== httpUser || nextPass !== httpPass) {
-      onCommitHttpCreds({
+      onCommitPatch({
         httpUser: nextUser.trim() || undefined,
         httpPass: nextPass || undefined,
       });
@@ -217,16 +215,24 @@ const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
             setIpError(null);
             setIpDraft(e.target.value);
           }}
-          onBlur={commitIp}
+          onBlur={() => {
+            if (skipNextBlurRef.current) {
+              skipNextBlurRef.current = false;
+              return;
+            }
+            commitIp();
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               commitIp();
+              skipNextBlurRef.current = true;
               e.currentTarget.blur();
             } else if (e.key === 'Escape') {
               e.preventDefault();
-              draftsRef.current.skipFlushOnUnmount = true;
+              skipNextBlurRef.current = true;
               setIpError(null);
               setIpDraft(linkedIp);
+              draftsRef.current.ipDraft = linkedIp;
               e.currentTarget.blur();
             }
           }}
@@ -242,14 +248,23 @@ const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
             placeholder="public"
             value={commDraft}
             onChange={(e) => setCommDraft(e.target.value)}
-            onBlur={commitComm}
+            onBlur={() => {
+              if (skipNextBlurRef.current) {
+                skipNextBlurRef.current = false;
+                return;
+              }
+              commitComm();
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 commitComm();
+                skipNextBlurRef.current = true;
                 e.currentTarget.blur();
               } else if (e.key === 'Escape') {
                 e.preventDefault();
+                skipNextBlurRef.current = true;
                 setCommDraft(community);
+                draftsRef.current.commDraft = community;
                 e.currentTarget.blur();
               }
             }}
@@ -258,7 +273,7 @@ const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
       )}
       {isHttpSwitch && (
         <>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <label className="field" style={{ gap: 3 }}>
               <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Web UI User</span>
               <input
@@ -267,14 +282,23 @@ const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
                 placeholder="admin"
                 value={userDraft}
                 onChange={(e) => setUserDraft(e.target.value)}
-                onBlur={() => commitHttp()}
+                onBlur={() => {
+                  if (skipNextBlurRef.current) {
+                    skipNextBlurRef.current = false;
+                    return;
+                  }
+                  commitHttp();
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     commitHttp();
+                    skipNextBlurRef.current = true;
                     e.currentTarget.blur();
                   } else if (e.key === 'Escape') {
                     e.preventDefault();
+                    skipNextBlurRef.current = true;
                     setUserDraft(httpUser);
+                    draftsRef.current.userDraft = httpUser;
                     e.currentTarget.blur();
                   }
                 }}
@@ -290,14 +314,23 @@ const UnitNetworkInputs: React.FC<UnitNetworkInputsProps> = ({
                   placeholder="Password"
                   value={passDraft}
                   onChange={(e) => setPassDraft(e.target.value)}
-                  onBlur={() => commitHttp()}
+                  onBlur={() => {
+                    if (skipNextBlurRef.current) {
+                      skipNextBlurRef.current = false;
+                      return;
+                    }
+                    commitHttp();
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       commitHttp();
+                      skipNextBlurRef.current = true;
                       e.currentTarget.blur();
                     } else if (e.key === 'Escape') {
                       e.preventDefault();
+                      skipNextBlurRef.current = true;
                       setPassDraft(httpPass);
+                      draftsRef.current.passDraft = httpPass;
                       e.currentTarget.blur();
                     }
                   }}
@@ -333,6 +366,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   editing,
   onClose,
   onCommitLayout,
+  onUpdateLayoutFromLatest,
   onToggleWatch,
   onUpdateLabel,
   onOpenWebUi,
@@ -370,7 +404,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
     return (
       <div className="inspector-popover" onMouseDown={(e) => e.stopPropagation()}>
-        {renderHeader(cl.customName || card.name)}
+        {renderHeader(layout.deviceLabels?.[card.ip] || cl.customName || card.name)}
         <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 8 }}>
           {card.ip}
           {card.device?.mac ? ` · ${card.device.mac}` : ''}
@@ -384,7 +418,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               className="input"
               placeholder="Custom device label..."
               defaultValue={layout.deviceLabels?.[card.ip] || card.device?.label || cl.customName || ''}
-              onBlur={(e) => onUpdateLabel(card.ip, e.target.value)}
+              onBlur={(e) => {
+                const trimmed = e.target.value.trim();
+                const prev = (layout.deviceLabels?.[card.ip] || card.device?.label || cl.customName || '').trim();
+                if (trimmed !== prev) onUpdateLabel(card.ip, trimmed);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') e.currentTarget.blur();
               }}
@@ -644,7 +682,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       });
     };
 
-    const updateUnit = (patch: Record<string, unknown>, rec = true) =>
+    const updateUnit = (patch: Record<string, unknown>, rec = true) => {
+      if (onUpdateLayoutFromLatest) {
+        onUpdateLayoutFromLatest(
+          (cur) => ({
+            ...cur,
+            racks: cur.racks.map((rk) =>
+              rk.id === r.id
+                ? { ...rk, units: rk.units.map((un) => (un.id === u.id ? { ...un, ...patch } : un)) }
+                : rk,
+            ),
+          }),
+          rec,
+        );
+        return;
+      }
       onCommitLayout(
         {
           ...layout,
@@ -656,6 +708,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         },
         rec,
       );
+    };
 
     return (
       <div className="inspector-popover" onMouseDown={(e) => e.stopPropagation()}>
@@ -730,9 +783,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             isHttpSwitch={u.type === 'switch' && switchModelSupportsHttpPoll(u.model)}
             httpUser={u.httpUser ?? 'admin'}
             httpPass={u.httpPass ?? ''}
-            onCommitIp={(ip) => updateUnit({ linkedIp: ip })}
-            onCommitCommunity={(comm) => updateUnit({ community: comm })}
-            onCommitHttpCreds={(creds) => updateUnit(creds)}
+            onCommitPatch={(patch) => updateUnit(patch)}
           />
           {u.type === 'switch' &&
             !switchModelSupportsSnmp(u.model) &&
@@ -745,6 +796,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             u.linkedIp &&
             (() => {
               const sw = snapshot.switches.find((s) => s.ip === u.linkedIp);
+              const linkedDev = snapshot.devices.find((d) => d.ip === u.linkedIp);
+              const telemetryLive = isSwitchTelemetryLive(sw, linkedDev, snapshot.adapterOffline);
               const httpMode = switchModelSupportsHttpPoll(u.model);
               const snmpMode = switchModelSupportsSnmp(u.model);
               if (!httpMode && !snmpMode) return null;
@@ -765,10 +818,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     <span className="badge badge-problem" style={{ alignSelf: 'flex-start' }}>
                       Adapter link lost
                     </span>
-                  ) : sw?.ok ? (
+                  ) : linkedDev && (!linkedDev.online || linkedDev.danteOffline) ? (
+                    <span className="badge badge-problem" style={{ alignSelf: 'flex-start' }}>
+                      Switch Offline
+                    </span>
+                  ) : telemetryLive && sw ? (
                     <span className="badge badge-ok" style={{ alignSelf: 'flex-start' }}>
                       {sw.mode === 'tplink-http' ? 'TP-Link HTTP Connected' : 'SNMP Connected'} ·{' '}
                       {sw.ports.length}p
+                    </span>
+                  ) : sw?.ok && sw.stale ? (
+                    <span className="badge badge-warn" style={{ alignSelf: 'flex-start' }}>
+                      Telemetry stale · reconnecting...
                     </span>
                   ) : httpMode && !u.httpPass ? (
                     <span style={{ color: 'var(--text-muted)' }}>
@@ -795,6 +856,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             u.linkedIp &&
             (() => {
               const sw = snapshot.switches.find((s) => s.ip === u.linkedIp);
+              const linkedDev = snapshot.devices.find((d) => d.ip === u.linkedIp);
+              if (!isSwitchTelemetryLive(sw, linkedDev, snapshot.adapterOffline)) return null;
               const downCount = sw?.ports.filter((p) => !p.up && p.downSince).length || 0;
               if (!downCount) return null;
               return (
@@ -826,8 +889,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     const sw: SwitchState | undefined = u.linkedIp
       ? snapshot.switches.find((s) => s.ip === u.linkedIp)
       : undefined;
-    const port =
-      sw?.ports.find((p) => p.n === selection.portNum) || sw?.ports[selection.portNum - 1];
+    const telemetryLive = isSwitchTelemetryLive(sw, linkedDev, snapshot.adapterOffline);
+    const port = telemetryLive
+      ? sw?.ports.find((p) => p.n === selection.portNum) || sw?.ports[selection.portNum - 1]
+      : undefined;
     const connectedDevs = (port?.macs || [])
       .map((mac) => ({
         mac,
@@ -837,7 +902,60 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     return (
       <div className="inspector-popover" onMouseDown={(e) => e.stopPropagation()}>
         {renderHeader(`${u.name} · Port ${selection.portNum}`)}
-        {!u.linkedIp ? (
+        {u.type !== 'switch' ? (() => {
+          const dmxPort = linkedDev?.artnet?.ports?.find((dp) => dp.port === selection.portNum)
+            || linkedDev?.artnet?.ports?.[selection.portNum - 1];
+          const portCables = layout.cables.filter(
+            (c) =>
+              (c.fromId === u.id && c.fromPort === selection.portNum) ||
+              (c.toId === u.id && c.toPort === selection.portNum),
+          );
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
+              <div>
+                <strong>Unit Type:</strong> <span className="mono">{u.type.toUpperCase()}</span>
+                {u.linkedIp && (
+                  <span className="mono" style={{ color: 'var(--text-muted)', marginLeft: 6 }}>
+                    ({u.linkedIp})
+                  </span>
+                )}
+              </div>
+              {dmxPort && (
+                <div>
+                  <strong>Art-Net Port:</strong>{' '}
+                  <span
+                    className={`badge ${
+                      dmxPort.outputDropped
+                        ? 'badge-problem'
+                        : dmxPort.outputActive || dmxPort.inputActive
+                          ? 'badge-ok'
+                          : 'badge-neutral'
+                    }`}
+                  >
+                    {[
+                      dmxPort.canOutput ? `U${dmxPort.outUniverse} Out` : '',
+                      dmxPort.canInput ? `U${dmxPort.inUniverse} In` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || `Port ${selection.portNum}`}
+                  </span>
+                </div>
+              )}
+              <div>
+                <strong>Patched Cables:</strong> {portCables.length > 0 ? `${portCables.length} wired` : 'None'}
+              </div>
+              {editing && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onStartWireFrom(u.id, selection.portNum)}
+                >
+                  <Zap size={12} /> Wire Cable from Port {selection.portNum}
+                </button>
+              )}
+            </div>
+          );
+        })() : !u.linkedIp ? (
           <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
             Link this switch to an IP in Edit Mode to monitor switch status and port wiring.
           </p>
@@ -845,7 +963,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
             <div>
               <strong>Switch ({u.linkedIp}):</strong>{' '}
-              {linkedDev ? (
+              {snapshot.adapterOffline ? (
+                <span className="badge badge-problem">Adapter link lost</span>
+              ) : linkedDev ? (
                 <span
                   className={`badge ${
                     linkedDev.online && !linkedDev.danteOffline ? 'badge-ok' : 'badge-problem'
@@ -882,13 +1002,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </button>
             )}
           </div>
-        ) : !sw || !sw.ok ? (
+        ) : !telemetryLive || !sw ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
             <p style={{ margin: 0, color: 'var(--text-muted)' }}>
-              {sw?.error ||
-                (httpSupported && !u.httpPass
-                  ? `Enter TP-Link Web UI password in unit settings to enable live HTTP port polling on ${u.linkedIp}.`
-                  : `Waiting for ${httpSupported ? 'TP-Link HTTP' : 'SNMP'} response from ${u.linkedIp}...`)}
+              {snapshot.adapterOffline
+                ? 'Monitor adapter link lost.'
+                : linkedDev && (!linkedDev.online || linkedDev.danteOffline)
+                  ? `Switch ${u.linkedIp} is offline.`
+                  : sw?.ok && sw.stale
+                    ? `Switch ${u.linkedIp} telemetry stale — reconnecting...`
+                    : sw?.error ||
+                      (httpSupported && !u.httpPass
+                        ? `Enter TP-Link Web UI password in unit settings to enable live HTTP port polling on ${u.linkedIp}.`
+                        : `Waiting for ${httpSupported ? 'TP-Link HTTP' : 'SNMP'} response from ${u.linkedIp}...`)}
             </p>
             {onOpenWebUi && (
               <button
@@ -1073,7 +1199,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   type="color"
                   value={c.color}
                   title="Cable colour override"
-                  onChange={(e) => updateCable({ color: e.target.value })}
+                  onChange={(e) => updateCable({ color: e.target.value }, false)}
                   style={{ width: 26, height: 26, border: 'none', background: 'none', padding: 0, cursor: 'pointer' }}
                 />
               </div>

@@ -1,7 +1,7 @@
-import React from 'react';
-import { Clock, ExternalLink, Pin, PinOff, Trash2, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { Clock, ExternalLink, Pencil, Pin, PinOff, RotateCcw, Trash2, X } from 'lucide-react';
 import type { DmxSubscription, MonitorSnapshot, ShowLayout } from '../../shared/types';
-import { resolveDeptColors, type MapCardModel } from './signalMapHelpers';
+import { isDeviceLinkAlive, resolveDeptColors, type MapCardModel } from './signalMapHelpers';
 import { DeviceIcon } from './DeviceIcons';
 import { LiveTimecodeText } from '../components/LiveTimecodeText';
 import { formatDbfs, ltcMeterClipPath } from '../timecode/timecodeManager';
@@ -10,9 +10,11 @@ interface DeviceDrawerProps {
   card: MapCardModel | null;
   snapshot: MonitorSnapshot;
   layout: ShowLayout;
+  vendorOverrides?: Record<string, string>;
   onClose: () => void;
   onToggleWatch: (ip: string, watched: boolean) => void;
   onUpdateLabel: (ip: string, label: string) => void;
+  onSetVendorOverride?: (keysToClear: string[], targetKey: string | null, vendor: string) => void;
   onOpenWebUi: (ip: string) => void;
   onRemovePlannedDevice: (ip: string) => void;
   onInspectDmx?: (sub: DmxSubscription) => void;
@@ -23,9 +25,11 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
   card,
   snapshot,
   layout,
+  vendorOverrides,
   onClose,
   onToggleWatch,
   onUpdateLabel,
+  onSetVendorOverride,
   onOpenWebUi,
   onRemovePlannedDevice,
   onInspectDmx,
@@ -91,7 +95,7 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
           )}
           <div style={{ minWidth: 0 }}>
             <div style={{ fontWeight: 700, fontSize: 15, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {cl?.customName || card.name}
+              {layout.deviceLabels?.[card.id] || cl?.customName || card.name}
             </div>
             <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
               {card.ip}
@@ -152,7 +156,11 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
                 style={{ flex: 1 }}
                 placeholder="Custom device label..."
                 defaultValue={layout.deviceLabels?.[card.ip] || dev.label}
-                onBlur={(e) => onUpdateLabel(card.ip, e.target.value)}
+                onBlur={(e) => {
+                  const trimmed = e.target.value.trim();
+                  const prev = (layout.deviceLabels?.[card.ip] || dev.label || '').trim();
+                  if (trimmed !== prev) onUpdateLabel(card.ip, trimmed);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') e.currentTarget.blur();
                 }}
@@ -170,45 +178,65 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
           </div>
         )}
 
-        {dev && (
-          <div className="drawer-section">
-            <div className="hw-title">Network Identity</div>
-            <div className="drawer-kv">
-              <span>MAC Address</span>
-              <span className="mono">
-                {dev.mac || '—'}
-                {dev.isRandomMac ? ' (Private)' : ''}
-              </span>
-              <span>Vendor (OUI)</span>
-              <span>{dev.vendor || 'Unknown'}</span>
-              <span>Hostname</span>
-              <span className="mono">{dev.hostName || '—'}</span>
-              <span>Subnet Mask</span>
-              <span className="mono">
-                {dev.mask ? `${dev.mask} (${dev.maskSource || 'device'})` : snapshot.iface?.netmask || '—'}
-              </span>
-              <span>Latency (RTT)</span>
-              <span className="mono">
-                {dev.latencyMs !== null ? `${dev.latencyMs} ms` : '—'}
-                {dev.packetLossPct !== undefined ? ` · ${dev.packetLossPct}% loss` : ''}
-              </span>
-            </div>
-            {dev.latencyHistory && dev.latencyHistory.length > 0 && (
-              <div className="latency-spark" title="Recent ping probe history (green = reply, red = timeout)">
-                {dev.latencyHistory.map((sample, idx) => {
-                  const h = sample === null ? 100 : Math.min(100, Math.max(22, Math.round((sample / 20) * 100)));
-                  return (
-                    <span
-                      key={idx}
-                      className={`latency-bar ${sample === null ? 'miss' : 'ok'}`}
-                      style={{ height: `${h}%` }}
-                    />
-                  );
-                })}
+        {dev && (() => {
+          const macNorm = dev.mac ? dev.mac.trim().toLowerCase() : null;
+          const ouiPrefix = macNorm ? macNorm.slice(0, 8) : null;
+          const overrideMap = vendorOverrides ?? layout.vendorOverrides;
+          const exactOverride = macNorm ? overrideMap?.[macNorm] : undefined;
+          const prefixOverride = ouiPrefix ? overrideMap?.[ouiPrefix] : undefined;
+          const activeOverride = exactOverride || prefixOverride;
+          return (
+            <div className="drawer-section">
+              <div className="hw-title">Network Identity</div>
+              <div className="drawer-kv">
+                <span>MAC Address</span>
+                <span className="mono">
+                  {dev.mac || '—'}
+                  {dev.isRandomMac ? ' (Private)' : ''}
+                </span>
+                <span>Vendor (OUI)</span>
+                <VendorOUIControl
+                  key={`${card.ip}:${macNorm || ''}:${activeOverride || ''}`}
+                  macNorm={macNorm}
+                  ouiPrefix={ouiPrefix}
+                  isRandomMac={dev.isRandomMac}
+                  vendorText={dev.vendor || 'Unknown'}
+                  exactOverride={exactOverride}
+                  prefixOverride={prefixOverride}
+                  canEdit={Boolean(!card.isSelf && macNorm && onSetVendorOverride)}
+                  onSave={(clearKeys, targetKey, vendor) =>
+                    onSetVendorOverride?.(clearKeys, targetKey, vendor)
+                  }
+                />
+                <span>Hostname</span>
+                <span className="mono">{dev.hostName || '—'}</span>
+                <span>Subnet Mask</span>
+                <span className="mono">
+                  {dev.mask ? `${dev.mask} (${dev.maskSource || 'device'})` : snapshot.iface?.netmask || '—'}
+                </span>
+                <span>Latency (RTT)</span>
+                <span className="mono">
+                  {dev.latencyMs !== null ? `${dev.latencyMs} ms` : '—'}
+                  {dev.packetLossPct !== undefined ? ` · ${dev.packetLossPct}% loss` : ''}
+                </span>
               </div>
-            )}
-          </div>
-        )}
+              {dev.latencyHistory && dev.latencyHistory.length > 0 && (
+                <div className="latency-spark" title="Recent ping probe history (green = reply, red = timeout)">
+                  {dev.latencyHistory.map((sample, idx) => {
+                    const h = sample === null ? 100 : Math.min(100, Math.max(22, Math.round((sample / 20) * 100)));
+                    return (
+                      <span
+                        key={idx}
+                        className={`latency-bar ${sample === null ? 'miss' : 'ok'}`}
+                        style={{ height: `${h}%` }}
+                      />
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {dev?.artnet && (
           <div className="drawer-section">
@@ -225,54 +253,88 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
                 </>
               )}
             </div>
-            {dev.artnet.ports.length > 0 && (
-              <>
-                <div className="dmx-port-pills" style={{ marginTop: 8 }}>
-                  {dev.artnet.ports.map((p, idx) => (
-                    <button
-                      key={`${p.bindIndex}-${p.port}-${idx}`}
-                      type="button"
-                      className={`dmx-pill dmx-pill-btn ${
-                        p.outputDropped
-                          ? 'drop'
-                          : p.merging
-                            ? 'merge'
-                            : p.outputActive
-                              ? 'active'
-                              : ''
-                      }`}
-                      title={`Inspect live ${p.outputSacn ? 'sACN' : 'Art-Net'} DMX channels for U${p.outUniverse}${p.outputDropped ? ' (DMX output dropped!)' : ''}`}
-                      onClick={() =>
-                        onInspectDmx?.({
-                          protocol: p.outputSacn ? 'sacn' : 'artnet',
-                          universe: p.outUniverse,
-                        })
-                      }
-                    >
-                      P{idx + 1} · Out U{p.outUniverse}
-                      {p.outputDropped
-                        ? ' (Drop!)'
-                        : p.merging
-                          ? ' (Merge)'
-                          : p.outputActive
-                            ? ' (Active)'
-                            : ''}
-                    </button>
-                  ))}
-                </div>
-                {dev.artnet.ports.some(
-                  (p) =>
-                    p.canOutput &&
-                    p.outputActive &&
-                    !p.outputSacn &&
-                    !snapshot.artnetFlows.some((f) => f.active && f.universe === p.outUniverse),
-                ) && (
-                  <div style={{ fontSize: 11, color: 'var(--info)', marginTop: 6 }}>
-                    Unicast Art-Net active on node — enable Broadcast or switch Port Mirroring to inspect 512ch DMX frames.
+            {dev.artnet.ports.length > 0 && (() => {
+              const artnetLive =
+                !snapshot.adapterOffline &&
+                dev.online &&
+                isDeviceLinkAlive(dev.ip, snapshot, layout);
+              return (
+                <>
+                  <div className="dmx-port-pills" style={{ marginTop: 8 }}>
+                    {dev.artnet.ports.map((p, idx) => {
+                      const isInputOnly = !p.canOutput && p.canInput;
+                      const isBidir = p.canOutput && p.canInput;
+                      const isOff = !p.canOutput && !p.canInput;
+                      const pillUniverse = isInputOnly ? p.inUniverse : p.outUniverse;
+                      const pillClass = !artnetLive || isOff
+                        ? ''
+                        : isInputOnly
+                          ? p.inputActive
+                            ? 'active'
+                            : ''
+                          : p.outputDropped
+                            ? 'drop'
+                            : p.merging
+                              ? 'merge'
+                              : p.outputActive || (isBidir && p.inputActive)
+                                ? 'active'
+                                : '';
+                      return (
+                        <button
+                          key={`${p.bindIndex}-${p.port}-${idx}`}
+                          type="button"
+                          className={`dmx-pill dmx-pill-btn ${pillClass}`}
+                          title={
+                            isOff
+                              ? `Port ${idx + 1} disabled`
+                              : isInputOnly
+                                ? `Inspect live DMX Input channels for U${pillUniverse}`
+                                : isBidir
+                                  ? `Inspect ${p.outputSacn ? 'sACN' : 'Art-Net'} bidirectional port (Out U${p.outUniverse} / In U${p.inUniverse})`
+                                  : `Inspect live ${p.outputSacn ? 'sACN' : 'Art-Net'} DMX channels for U${pillUniverse}${artnetLive && p.outputDropped ? ' (DMX output dropped!)' : ''}`
+                          }
+                          disabled={isOff}
+                          onClick={() =>
+                            onInspectDmx?.({
+                              protocol: !isInputOnly && p.outputSacn ? 'sacn' : 'artnet',
+                              universe: pillUniverse,
+                            })
+                          }
+                        >
+                          {isOff
+                            ? `P${idx + 1} · Off`
+                            : isInputOnly
+                              ? `P${idx + 1} · In U${pillUniverse}${artnetLive && p.inputActive ? ' (Input)' : ''}`
+                              : `P${idx + 1} · Out U${pillUniverse}${isBidir ? `/In U${p.inUniverse}` : ''}${
+                                  artnetLive && p.outputDropped
+                                    ? ' (Drop!)'
+                                    : artnetLive && p.merging
+                                      ? ' (Merge)'
+                                      : artnetLive && p.outputActive
+                                        ? ' (Active)'
+                                        : artnetLive && isBidir && p.inputActive
+                                          ? ' (Input)'
+                                          : ''
+                                }`}
+                        </button>
+                      );
+                    })}
                   </div>
-                )}
-              </>
-            )}
+                  {artnetLive &&
+                    dev.artnet.ports.some(
+                      (p) =>
+                        p.canOutput &&
+                        p.outputActive &&
+                        !p.outputSacn &&
+                        !snapshot.artnetFlows.some((f) => f.active && f.universe === p.outUniverse),
+                    ) && (
+                      <div style={{ fontSize: 11, color: 'var(--info)', marginTop: 6 }}>
+                        Unicast Art-Net active on node — enable Broadcast or switch Port Mirroring to inspect 512ch DMX frames.
+                      </div>
+                    )}
+                </>
+              );
+            })()}
           </div>
         )}
 
@@ -493,3 +555,168 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
     </aside>
   );
 });
+
+interface VendorOUIControlProps {
+  macNorm: string | null;
+  ouiPrefix: string | null;
+  isRandomMac?: boolean;
+  vendorText: string;
+  exactOverride?: string;
+  prefixOverride?: string;
+  canEdit: boolean;
+  onSave: (keysToClear: string[], targetKey: string | null, vendor: string) => void;
+}
+
+const VendorOUIControl: React.FC<VendorOUIControlProps> = ({
+  macNorm,
+  ouiPrefix,
+  isRandomMac,
+  vendorText,
+  exactOverride,
+  prefixOverride,
+  canEdit,
+  onSave,
+}) => {
+  const prefixAllowed = Boolean(
+    ouiPrefix &&
+      ouiPrefix !== '00:00:00' &&
+      ouiPrefix !== 'ff:ff:ff' &&
+      !isRandomMac,
+  );
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(exactOverride || prefixOverride || '');
+  const [usePrefix, setUsePrefix] = useState(prefixAllowed && !exactOverride);
+  const isOverridden = Boolean(exactOverride || prefixOverride);
+
+  if (!editing) {
+    return (
+      <span style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', minWidth: 0 }}>
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{vendorText}</span>
+        {isOverridden && (
+          <span
+            className="badge badge-info"
+            style={{ fontSize: 9.5, padding: '1px 5px' }}
+            title={
+              exactOverride
+                ? `Custom override for MAC ${macNorm}`
+                : `Custom override for OUI prefix ${ouiPrefix}:*`
+            }
+          >
+            {exactOverride ? 'MAC Override' : 'OUI Override'}
+          </span>
+        )}
+        {canEdit && (
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            style={{ padding: '1px 5px', fontSize: 10.5 }}
+            onClick={() => {
+              setDraft(exactOverride || prefixOverride || '');
+              setUsePrefix(prefixAllowed && !exactOverride);
+              setEditing(true);
+            }}
+            title="Override OEM / mismatched IEEE OUI vendor name for this MAC or OUI prefix"
+          >
+            <Pencil size={10} />
+            {isOverridden ? 'Edit' : 'Override'}
+          </button>
+        )}
+      </span>
+    );
+  }
+
+  const cleanDraft = draft.trim().slice(0, 64);
+
+  const commit = () => {
+    if (!macNorm) return;
+    if (!cleanDraft && !isOverridden) {
+      setEditing(false);
+      return;
+    }
+    const applyPrefix = Boolean(usePrefix && prefixAllowed && ouiPrefix);
+    const targetKey = applyPrefix ? ouiPrefix : macNorm;
+    const clearKeys = applyPrefix
+      ? [macNorm, ...(ouiPrefix ? [ouiPrefix] : [])]
+      : [macNorm];
+    onSave(clearKeys, cleanDraft ? targetKey : null, cleanDraft);
+    setEditing(false);
+  };
+
+  const reset = () => {
+    if (!macNorm) return;
+    const clearKeys = exactOverride
+      ? [macNorm]
+      : ouiPrefix
+        ? [macNorm, ouiPrefix]
+        : [macNorm];
+    onSave(clearKeys, null, '');
+    setDraft('');
+    setEditing(false);
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0 }}>
+      <input
+        type="text"
+        className="input"
+        style={{ fontSize: 11.5, padding: '4px 7px' }}
+        placeholder="e.g. Custom Art-Net OEM..."
+        value={draft}
+        autoFocus
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commit();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            setEditing(false);
+          }
+        }}
+      />
+      {prefixAllowed && ouiPrefix && (
+        <label className="chk" style={{ fontSize: 11 }}>
+          <input
+            type="checkbox"
+            checked={usePrefix}
+            onChange={(e) => setUsePrefix(e.target.checked)}
+          />
+          <span>
+            All <code className="mono">{ouiPrefix}:*</code> (OUI)
+          </span>
+        </label>
+      )}
+      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          className="btn btn-sm btn-primary"
+          disabled={!cleanDraft && !isOverridden}
+          onClick={commit}
+        >
+          Save
+        </button>
+        {isOverridden && (
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={reset}
+            title={
+              exactOverride && prefixOverride
+                ? 'Clear exact MAC override (keeps shared OUI prefix)'
+                : 'Reset back to IEEE OUI vendor lookup'
+            }
+          >
+            <RotateCcw size={10} /> Reset
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost"
+          onClick={() => setEditing(false)}
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+};

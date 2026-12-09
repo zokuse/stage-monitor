@@ -172,9 +172,10 @@ export const TimecodeModal: React.FC<TimecodeModalProps> = ({
   const activeRateEntries: Array<{ label: string; rateKey: string }> = [];
   for (const m of timecode.mtc) {
     if (m.running && m.fps) {
+      const isDrop = m.fpsLabel ? /drop|\bdf\b/i.test(m.fpsLabel) && !/\bndf\b/i.test(m.fpsLabel) : m.fps === 29.97;
       activeRateEntries.push({
         label: `MTC ${m.name}`,
-        rateKey: formatNormalizedRate(m.fps, m.fps === 29.97),
+        rateKey: formatNormalizedRate(m.fps, isDrop),
       });
     }
   }
@@ -186,8 +187,8 @@ export const TimecodeModal: React.FC<TimecodeModalProps> = ({
   }
   for (const a of snapshot.artTimecode) {
     if (a.age < 3000) {
-      const isDrop = /drop/i.test(a.fps);
-      const numeric = a.fps.replace(/\s*drop/i, '').trim();
+      const isDrop = /drop|\bdf\b/i.test(a.fps) && !/\bndf\b/i.test(a.fps);
+      const numeric = a.fps.replace(/\s*(?:drop|\bdf\b|\bndf\b)/gi, '').trim();
       activeRateEntries.push({
         label: `Art-Net TC ${a.src}`,
         rateKey: `${numeric} ${isDrop ? 'DF' : 'NDF'}`,

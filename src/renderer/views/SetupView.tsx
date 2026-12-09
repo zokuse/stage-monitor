@@ -50,10 +50,14 @@ export const SetupView: React.FC<SetupViewProps> = ({
   const [pingTimeoutMs, setPingTimeoutMs] = useState(600);
 
   const handleStart = () => {
-    const oscPorts = extraOscInput
-      .split(/[,\s]+/)
-      .map((s) => Number(s.trim()))
-      .filter((n) => Number.isInteger(n) && n > 0 && n < 65536);
+    const oscPorts = Array.from(
+      new Set(
+        extraOscInput
+          .split(/[,\s]+/)
+          .map((s) => Number(s.trim()))
+          .filter((n) => Number.isInteger(n) && n > 0 && n < 65536),
+      ),
+    );
 
     onStartCheck({
       oscPorts,
@@ -223,7 +227,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
               type="button"
               className="btn btn-primary btn-lg"
               style={{ width: '100%' }}
-              disabled={interfaces.length === 0}
+              disabled={interfaces.length === 0 || !activeNic}
               onClick={handleStart}
             >
               <Play size={17} fill="currentColor" />

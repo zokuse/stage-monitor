@@ -453,37 +453,41 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       <div className="section-head" style={{ marginTop: 6 }}>
         <h2 style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span>Diagnostic Findings ({filteredFindings.length})</span>
-          {onToggleRigProfile && (
-            <button
-              type="button"
-              className={`pill-btn ${rigProfile === 'lighting' ? 'active' : ''}`}
-              onClick={onToggleRigProfile}
-              title={
-                rigProfile === 'lighting'
-                  ? 'Lighting Focus active (Lighting, OSC & Switches) — click to show all categories'
-                  : 'Hide idle Sound noise when focusing on Lighting & OSC'
-              }
-            >
-              {rigProfile === 'lighting' ? 'Lighting Focus' : 'All Systems'}
-            </button>
-          )}
-          {filteredFindings.length > 1 && (
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={() => setAllExpanded(!allExpanded)}
-            >
-              {allExpanded ? 'Collapse all' : 'Expand all'}
-            </button>
-          )}
-          {effectiveCategory !== 'all' && (
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={() => setSelectedCategory('all')}
-            >
-              Show All Categories
-            </button>
+          {(onToggleRigProfile || filteredFindings.length > 1 || effectiveCategory !== 'all') && (
+            <div className="conn-tool-group">
+              {onToggleRigProfile && (
+                <button
+                  type="button"
+                  className={`conn-tool-btn ${rigProfile === 'lighting' ? 'is-active' : ''}`}
+                  onClick={onToggleRigProfile}
+                  title={
+                    rigProfile === 'lighting'
+                      ? 'Lighting Focus active (Lighting, OSC & Switches) — click to show all categories'
+                      : 'Hide idle Sound noise when focusing on Lighting & OSC'
+                  }
+                >
+                  <span>{rigProfile === 'lighting' ? 'Lighting Focus' : 'All Systems'}</span>
+                </button>
+              )}
+              {filteredFindings.length > 1 && (
+                <button
+                  type="button"
+                  className="conn-tool-btn"
+                  onClick={() => setAllExpanded(!allExpanded)}
+                >
+                  <span>{allExpanded ? 'Collapse all' : 'Expand all'}</span>
+                </button>
+              )}
+              {effectiveCategory !== 'all' && (
+                <button
+                  type="button"
+                  className="conn-tool-btn"
+                  onClick={() => setSelectedCategory('all')}
+                >
+                  <span>Show All Categories</span>
+                </button>
+              )}
+            </div>
           )}
         </h2>
       </div>

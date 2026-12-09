@@ -11,7 +11,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { Department, DeviceKind, FloorplanBackground, RackUnitType } from '../../shared/types';
-import { RACK_UNIT_CATALOG, SWITCH_MODELS } from './signalMapHelpers';
+import { RACK_UNIT_CATALOG, SWITCH_MODELS, switchModelSupportsHttpPoll } from './signalMapHelpers';
+
+function isValidIpv4(ip: string): boolean {
+  const parts = ip.split('.');
+  return parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255);
+}
 import { DEVICE_ICON_LIST, DeviceIcon } from './DeviceIcons';
 
 interface HardwareLibraryProps {
@@ -67,7 +72,7 @@ export const HardwareLibrary: React.FC<HardwareLibraryProps> = React.memo(({
 
   const handlePlanSubmit = () => {
     const ip = planIp.trim();
-    if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) return;
+    if (!isValidIpv4(ip)) return;
     const kind: DeviceKind =
       planDept === 'lighting'
         ? 'console'
@@ -277,7 +282,7 @@ export const HardwareLibrary: React.FC<HardwareLibraryProps> = React.memo(({
             <button
               type="button"
               className="btn btn-sm"
-              disabled={!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(planIp.trim())}
+              disabled={!isValidIpv4(planIp.trim())}
               onClick={handlePlanSubmit}
             >
               <Plus size={12} /> Add
@@ -323,8 +328,8 @@ export const HardwareLibrary: React.FC<HardwareLibraryProps> = React.memo(({
             >
               <span>{m.name}</span>
               <span className="hw-item-meta">
-                {m.ports}p{m.sfpCount ? ` + ${m.sfpCount} SFP` : ''}
-                {m.supportsSnmp === false ? ' · Ping' : ''}
+                {m.ports}p{m.sfpCount ? ` (${m.ports - m.sfpCount} RJ45 + ${m.sfpCount} SFP)` : ''}
+                {switchModelSupportsHttpPoll(m.id) ? ' · HTTP' : m.supportsSnmp === false ? ' · Ping' : ''}
               </span>
             </button>
           ))}

@@ -268,4 +268,362 @@ describe('NetworkMonitor Batch A stability & false-positive fixes', () => {
       { ip: '2.0.0.11', mac: '00:11:22:33:44:77', interfaceName: 'eth0' },
     ]);
   });
+
+  it('flags Art-Net node outputDropped when broadcast ArtDMX stops even if node keeps GoodOutput=0x80, while leaving Unicast ports green', () => {
+    const makeNodeReply = (ip: string, universes: number[]): Buffer => {
+      const buf = Buffer.alloc(212);
+      buf.write('Art-Net\0', 0, 'ascii');
+      buf.writeUInt16LE(0x2100, 8);
+      const octets = ip.split('.').map(Number);
+      buf[10] = octets[0];
+      buf[11] = octets[1];
+      buf[12] = octets[2];
+      buf[13] = octets[3];
+      buf.write('ArtNet8', 26, 'ascii');
+      buf.write('ArtNet8 Node', 44, 'ascii');
+      buf[173] = universes.length;
+      universes.forEach((u, i) => {
+        buf[174 + i] = 0x80; // canOutput
+        buf[182 + i] = 0x80; // GoodOutput: outputActive always 1 (like APRIL hardware)
+        buf[190 + i] = u & 0x0f;
+      });
+      buf[200] = 0; // node
+      buf[211] = 1; // bindIndex
+      return buf;
+    };
+
+    const makeArtDmx = (universe: number): Buffer => {
+      const buf = Buffer.alloc(18);
+      buf.write('Art-Net\0', 0, 'ascii');
+      buf.writeUInt16LE(0x5000, 8);
+      buf[12] = 1;
+      buf[14] = universe & 0xff;
+      buf[15] = (universe >> 8) & 0x7f;
+      return buf;
+    };
+
+    const mon = new NetworkMonitor();
+    const iface = makeSelfIface();
+    const m = mon as unknown as {
+      running: boolean;
+      iface: NetworkInterfaceInfo;
+      localIps: Set<string>;
+      ensureSelfDevice: (i: NetworkInterfaceInfo) => void;
+      onArtNetPacket: (msg: Buffer, rinfo: { address: string; port: number }) => void;
+      tick: () => void;
+      artnetFlows: Map<string, { lastSeen: number; active: boolean }>;
+      devices: Map<string, { artnetPortWatch?: Record<string, { lastActiveAt: number }> }>;
+    };
+    m.running = true;
+    m.iface = iface;
+    m.localIps = new Set(['2.0.0.3']);
+    m.ensureSelfDevice(iface);
+
+    // Ports: U0 (Broadcast active), U1 (Broadcast later turned off), U5 (pure Unicast, no ArtDMX seen)
+    const nodeReply = makeNodeReply('2.0.0.10', [0, 1, 5]);
+    m.onArtNetPacket(nodeReply, { address: '2.0.0.10', port: 6454 });
+    m.onArtNetPacket(makeArtDmx(0), { address: '2.0.0.2', port: 6454 });
+    m.onArtNetPacket(makeArtDmx(1), { address: '2.0.0.2', port: 6454 });
+    m.onArtNetPacket(nodeReply, { address: '2.0.0.10', port: 6454 });
+
+    // Console disables U1 while U0 keeps transmitting and node still reports GoodOutput=0x80
+    const oldTime = Date.now() - 6000;
+    const flowU1 = m.artnetFlows.get('2.0.0.2|1')!;
+    flowU1.lastSeen = oldTime;
+    flowU1.active = false;
+    m.devices.get('2.0.0.10')!.artnetPortWatch!['1:1'].lastActiveAt = oldTime;
+
+    // Even if node sends a fresh ArtPollReply claiming GoodOutput=0x80, U1 stays dropped at >=5s
+    m.onArtNetPacket(nodeReply, { address: '2.0.0.10', port: 6454 });
+    m.tick();
+
+    const snap1 = mon.snapshot().devices.find((d) => d.ip === '2.0.0.10')!.artnet!;
+    expect(snap1.ports[0]).toMatchObject({ outUniverse: 0, outputActive: true, outputDropped: false });
+    expect(snap1.ports[1]).toMatchObject({ outUniverse: 1, outputActive: false, outputDropped: true });
+    expect(snap1.ports[2]).toMatchObject({ outUniverse: 5, outputActive: true, outputDropped: false });
+
+    // Resuming U1 Broadcast DMX clears drop immediately on tick()
+    m.onArtNetPacket(makeArtDmx(1), { address: '2.0.0.2', port: 6454 });
+    m.tick();
+    const snap2 = mon.snapshot().devices.find((d) => d.ip === '2.0.0.10')!.artnet!;
+    expect(snap2.ports[1]).toMatchObject({ outUniverse: 1, outputActive: true, outputDropped: false });
+
+    // Reconfiguring port P1 (U0) to DMX Input (even with bidirectional 0xC0 or 0x40) clears drop state cleanly
+    const reconfigInputReply = Buffer.from(nodeReply);
+    reconfigInputReply[174] = 0xc0; // bi-dir port now operating as DMX Input
+    reconfigInputReply[178] = 0x00; // input enabled (0x08 cleared)
+    reconfigInputReply[182] = 0x00; // output off
+    m.onArtNetPacket(reconfigInputReply, { address: '2.0.0.10', port: 6454 });
+    m.tick();
+    const snapInput = mon.snapshot().devices.find((d) => d.ip === '2.0.0.10')!.artnet!;
+    expect(snapInput.ports[0]).toMatchObject({ canOutput: false, canInput: true, outputDropped: false });
+  });
+
+  it('never logs duplicate "is back online" bursts across multi-bind ArtPollReply packets or while adapterOffline is true', () => {
+    const mon = new NetworkMonitor();
+    const iface = makeSelfIface();
+    const m = mon as unknown as {
+      adapterOffline: boolean;
+      iface: NetworkInterfaceInfo;
+      localIps: Set<string>;
+      ensureSelfDevice: (i: NetworkInterfaceInfo) => void;
+      onArtNetPacket: (msg: Buffer, rinfo: { address: string; port: number }) => void;
+      devices: Map<string, { online: boolean; artnetLastReply?: number }>;
+    };
+    m.iface = iface;
+    m.localIps = new Set(['2.0.0.3']);
+    m.ensureSelfDevice(iface);
+
+    const selfReply = makeArtPollReply('2.0.0.3', [0x00, 0x11, 0x22, 0x33, 0x44, 0x55], 'zks');
+    m.onArtNetPacket(selfReply, { address: '127.0.0.1', port: 6454 });
+    m.adapterOffline = true;
+    m.devices.get('2.0.0.3')!.online = false;
+    for (let bind = 1; bind <= 4; bind++) {
+      const p = Buffer.from(selfReply);
+      p[211] = bind;
+      m.onArtNetPacket(p, { address: '127.0.0.1', port: 6454 });
+    }
+    expect(mon.snapshot().events.filter((e) => e.message.includes('is back online'))).toHaveLength(0);
+
+    m.adapterOffline = false;
+    const remoteReply = makeArtPollReply('2.0.0.2', [0x00, 0x11, 0x22, 0x33, 0x44, 0x99], 'RemoteDesk');
+    m.onArtNetPacket(remoteReply, { address: '2.0.0.2', port: 6454 });
+    m.devices.get('2.0.0.2')!.online = false;
+    for (let bind = 1; bind <= 4; bind++) {
+      const p = Buffer.from(remoteReply);
+      p[211] = bind;
+      m.onArtNetPacket(p, { address: '2.0.0.2', port: 6454 });
+    }
+    expect(mon.snapshot().events.filter((e) => e.message === 'RemoteDesk is back online')).toHaveLength(1);
+  });
+
+  it('re-resolves existing device OUI vendor live when vendorOverrides change via syncShowMeta', () => {
+    const mon = new NetworkMonitor();
+    const m = mon as unknown as {
+      devices: Map<string, {
+        id: string;
+        ip: string;
+        mac: string | null;
+        macHistory: Set<string>;
+        vendor: string | null;
+        isRandomMac?: boolean;
+        hostname: string | null;
+        label: string | null;
+        online: boolean;
+        latencyMs: number | null;
+        firstSeen: number;
+        lastSeen: number;
+        seenBy: Set<string>;
+      }>;
+    };
+    const now = Date.now();
+    m.devices.set('dev-oem', {
+      id: 'dev-oem',
+      ip: '2.0.0.10',
+      mac: '00:00:ed:01:02:03',
+      macHistory: new Set(['00:00:ed:01:02:03']),
+      vendor: 'APRIL',
+      hostname: null,
+      label: null,
+      online: true,
+      latencyMs: 1,
+      firstSeen: now,
+      lastSeen: now,
+      seenBy: new Set(['artnet']),
+    });
+
+    // Apply 3-byte OUI override (e.g. overriding APRIL -> OEM Art-Net8)
+    mon.syncShowMeta([], {}, { '00:00:ed': 'OEM Art-Net8' });
+    expect(mon.snapshot().devices.find((d) => d.ip === '2.0.0.10')?.vendor).toBe('OEM Art-Net8');
+
+    // Exact MAC override supersedes OUI prefix
+    mon.syncShowMeta([], {}, { '00:00:ed': 'OEM Art-Net8', '00:00:ed:01:02:03': 'FOH Node A' });
+    expect(mon.snapshot().devices.find((d) => d.ip === '2.0.0.10')?.vendor).toBe('FOH Node A');
+
+    // Clearing overrides falls back cleanly to IEEE lookupVendor
+    mon.syncShowMeta([], {}, {});
+    expect(mon.snapshot().devices.find((d) => d.ip === '2.0.0.10')?.vendor).toBe('APRIL');
+  });
+
+  it('preserves IEEE vendor substrings in shortVendor, clears busy flags on resetRuntimeState, recovers multi-bind Art-Net drops, and guards recordSnmpDevice', () => {
+    for (const [vendor, expected] of [
+      ['Intel Corporation', 'Intel'],
+      ['Cisco Systems, Inc.', 'Cisco'],
+      ['Samsung Electronics', 'Samsung'],
+      ['Yamaha Corporation', 'Yamaha'],
+      ['DiGiCo', 'DiGiCo'],
+      ['Electronic Theatre Controls', 'Electronic Theatre Controls'],
+    ]) {
+      const c = classifyDevice({
+        ip: '10.0.0.2',
+        isSelf: false,
+        label: '',
+        vendor,
+        hostName: null,
+        artnet: null,
+        dante: null,
+        snmpName: null,
+        snmpDescr: null,
+        seenBy: { ping: true },
+      });
+      expect(c.displayName).toBe(expected);
+    }
+
+    const mon = new NetworkMonitor();
+    const iface = makeSelfIface();
+    const m = mon as unknown as {
+      running: boolean;
+      iface: NetworkInterfaceInfo;
+      localIps: Set<string>;
+      arpBusy: boolean;
+      probeBusy: boolean;
+      namesBusy: boolean;
+      sweepBusy: boolean;
+      resetRuntimeState: () => void;
+      ensureSelfDevice: (i: NetworkInterfaceInfo) => void;
+      onArtNetPacket: (msg: Buffer, rinfo: { address: string; port: number }) => void;
+      recordSnmpDevice: (ip: string, r: { name: string; descr: string }) => void;
+      tick: () => void;
+      devices: Map<
+        string,
+        {
+          online: boolean;
+          artnetLastReply?: number;
+          artnetPortWatch?: Record<string, { lastActiveAt: number; dropped: boolean }>;
+        }
+      >;
+    };
+
+    m.arpBusy = true;
+    m.probeBusy = true;
+    m.namesBusy = true;
+    m.sweepBusy = true;
+    m.resetRuntimeState();
+    expect(m.arpBusy).toBe(false);
+    expect(m.probeBusy).toBe(false);
+    expect(m.namesBusy).toBe(false);
+    expect(m.sweepBusy).toBe(false);
+
+    m.running = true;
+    m.iface = iface;
+    m.localIps = new Set(['2.0.0.3']);
+    m.ensureSelfDevice(iface);
+
+    // Multi-bind node (bindIndex 1 and 2) goes offline while dropped -> coming back online clears ALL binds
+    for (const bindIdx of [1, 2]) {
+      const r = makeArtPollReply('2.0.0.10', [0x00, 0x11, 0x22, 0x33, 0x44, 0x66], 'MultiNode');
+      r[173] = 1;
+      r[174] = 0x80;
+      r[182] = 0x80;
+      r[190] = bindIdx - 1;
+      r[211] = bindIdx;
+      m.onArtNetPacket(r, { address: '2.0.0.10', port: 6454 });
+    }
+    const dev = m.devices.get('2.0.0.10')!;
+    const oldTime = Date.now() - 20000;
+    dev.artnetPortWatch!['1:0'].lastActiveAt = oldTime;
+    dev.artnetPortWatch!['1:0'].dropped = true;
+    dev.artnetPortWatch!['2:0'].lastActiveAt = oldTime;
+    dev.artnetPortWatch!['2:0'].dropped = true;
+    dev.artnetLastReply = oldTime;
+    m.tick();
+    expect(dev.online).toBe(false);
+
+    // While waiting on ArtPoll recovery, recordSnmpDevice must NOT flip device online
+    m.recordSnmpDevice('2.0.0.10', { name: 'MultiNode', descr: 'Luminex Node' });
+    expect(dev.online).toBe(false);
+
+    // Only bindIndex=1 arrives first (idle GoodOutput=0x00): BOTH bind 1 and bind 2 must clear dropped!
+    const recover1 = makeArtPollReply('2.0.0.10', [0x00, 0x11, 0x22, 0x33, 0x44, 0x66], 'MultiNode');
+    recover1[173] = 1;
+    recover1[174] = 0x80;
+    recover1[182] = 0x00;
+    recover1[190] = 0;
+    recover1[211] = 1;
+    m.onArtNetPacket(recover1, { address: '2.0.0.10', port: 6454 });
+    expect(dev.online).toBe(true);
+    expect(dev.artnetPortWatch!['1:0'].dropped).toBe(false);
+    expect(dev.artnetPortWatch!['2:0'].dropped).toBe(false);
+  });
+
+  it('ignores sACN Preview_Data, terminates Stream_Terminated cleanly, preserves This Computer label, and resets stale watch on repatch', () => {
+    const mon = new NetworkMonitor();
+    const iface = makeSelfIface();
+    const m = mon as unknown as {
+      running: boolean;
+      iface: NetworkInterfaceInfo;
+      localIps: Set<string>;
+      ensureSelfDevice: (i: NetworkInterfaceInfo) => void;
+      onSacnPacket: (msg: Buffer, rinfo: { address: string; port: number }) => void;
+      onArtNetPacket: (msg: Buffer, rinfo: { address: string; port: number }) => void;
+      sacnFlows: Map<string, { lastSeen: number; active: boolean; terminated?: boolean }>;
+      devices: Map<string, { label: string | null; artnetPortWatch?: Record<string, { universe: number; lastActiveAt: number; dropped: boolean }> }>;
+      tick: () => void;
+    };
+    m.running = true;
+    m.iface = iface;
+    m.localIps = new Set(['2.0.0.3']);
+    m.ensureSelfDevice(iface);
+
+    mon.syncShowMeta([], {});
+    expect(m.devices.get('2.0.0.3')!.label).toBe('This Computer');
+
+    const makeSacn = (universe: number, options: number, seq = 1) => {
+      const p = Buffer.alloc(126 + 4);
+      Buffer.from('ASC-E1.17\0\0\0', 'ascii').copy(p, 4);
+      p.writeUInt32BE(0x00000004, 18);
+      Buffer.from('CID0123456789ABC', 'ascii').copy(p, 22);
+      p.writeUInt32BE(0x00000002, 40);
+      Buffer.from('Console', 'utf8').copy(p, 44);
+      p[108] = 100;
+      p[111] = seq;
+      p[112] = options;
+      p.writeUInt16BE(universe, 113);
+      p.writeUInt16BE(5, 123);
+      return p;
+    };
+
+    // Preview_Data (0x80) must be ignored completely
+    m.onSacnPacket(makeSacn(10, 0x80, 1), { address: '2.0.0.2', port: 5568 });
+    expect(m.sacnFlows.size).toBe(0);
+
+    // Live DMX followed by Stream_Terminated (0x40) marks terminated without dropped problem
+    m.onSacnPacket(makeSacn(10, 0x00, 1), { address: '2.0.0.2', port: 5568 });
+    m.onSacnPacket(makeSacn(10, 0x40, 2), { address: '2.0.0.2', port: 5568 });
+    const f = Array.from(m.sacnFlows.values())[0];
+    expect(f.active).toBe(false);
+    expect(f.terminated).toBe(true);
+    f.lastSeen = Date.now() - 10000;
+    m.tick();
+    expect(mon.snapshot().events.some((e) => e.severity === 'problem' && e.message.includes('U10'))).toBe(false);
+
+    // Repatching Art-Net port universe resets stale dropped state from prior universe
+    const makeArtDmx = (universe: number): Buffer => {
+      const buf = Buffer.alloc(18);
+      buf.write('Art-Net\0', 0, 'ascii');
+      buf.writeUInt16LE(0x5000, 8);
+      buf[12] = 1;
+      buf[14] = universe & 0xff;
+      buf[15] = (universe >> 8) & 0x7f;
+      return buf;
+    };
+    const mFull = mon as unknown as { onArtNetPacket: (b: Buffer, r: { address: string; port: number }) => void };
+    mFull.onArtNetPacket(makeArtDmx(1), { address: '2.0.0.2', port: 6454 });
+    const nodeReply = makeArtPollReply('2.0.0.10', [0x00, 0x11, 0x22, 0x33, 0x44, 0x55], 'Node1');
+    nodeReply[173] = 1;
+    nodeReply[174] = 0x80;
+    nodeReply[182] = 0x80;
+    nodeReply[190] = 1; // U1
+    nodeReply[211] = 1; // bindIndex 1
+    m.onArtNetPacket(nodeReply, { address: '2.0.0.10', port: 6454 });
+    const nDev = m.devices.get('2.0.0.10')!;
+    nDev.artnetPortWatch!['1:0'].lastActiveAt = Date.now() - 8000;
+    nDev.artnetPortWatch!['1:0'].dropped = true;
+
+    const repatched = Buffer.from(nodeReply);
+    repatched[190] = 9; // repatch port 0 to U9
+    m.onArtNetPacket(repatched, { address: '2.0.0.10', port: 6454 });
+    expect(nDev.artnetPortWatch!['1:0'].universe).toBe(9);
+    expect(nDev.artnetPortWatch!['1:0'].dropped).toBe(false);
+  });
 });

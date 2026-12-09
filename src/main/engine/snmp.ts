@@ -86,9 +86,15 @@ export async function probeSnmpHello(
             resolve(null);
             return;
           }
+          const validName = vbs[0] && !snmp.isVarbindError(vbs[0]);
+          const validDescr = vbs[1] && !snmp.isVarbindError(vbs[1]);
+          if (!validName && !validDescr) {
+            resolve(null);
+            return;
+          }
           resolve({
-            name: String(vbs[0]?.value ?? '').trim(),
-            descr: String(vbs[1]?.value ?? '').trim().slice(0, 160),
+            name: validName ? String(vbs[0]?.value ?? '').trim() : '',
+            descr: validDescr ? String(vbs[1]?.value ?? '').trim().slice(0, 160) : '',
             community: comm,
           });
         });
@@ -176,7 +182,9 @@ export async function readSwitch(ip: string, community: string): Promise<SwitchS
       const guard = setTimeout(() => done(null), 8000);
       try {
         session.get([OID.sysName, OID.sysDescr], (err, vbs) => {
-          done(err || !vbs ? null : vbs);
+          const hasValidSys =
+            !err && Array.isArray(vbs) && vbs.some((vb) => !snmp.isVarbindError(vb));
+          done(hasValidSys ? vbs : null);
         });
       } catch {
         done(null);
@@ -387,6 +395,7 @@ export class SwitchWatcher {
     this.data.clear();
     this.acknowledgedDown.clear();
     this.adapterOffline = false;
+    clearTpLinkSessionCache();
   }
 
   public setAdapterOffline(offline: boolean): void {
@@ -425,9 +434,9 @@ export class SwitchWatcher {
       const key = `${ip}|${p.n}`;
       if (!p.up) {
         this.acknowledgedDown.add(key);
-        if (p.downSince !== null) {
+        if (p.downSince !== null || p.prevSpeed !== null) {
           changed = true;
-          return { ...p, downSince: null };
+          return { ...p, downSince: null, prevSpeed: null };
         }
       }
       return p;
@@ -464,16 +473,20 @@ export class SwitchWatcher {
   }
 
   public setTargets(list: SwitchTarget[]): void {
-    const clean: SwitchTarget[] = (list || [])
-      .filter((t) => t && isValidIpv4(t.ip))
-      .map((t): SwitchTarget => ({
+    const seenIps = new Set<string>();
+    const clean: SwitchTarget[] = [];
+    for (const t of list || []) {
+      if (!t || !isValidIpv4(t.ip) || seenIps.has(t.ip)) continue;
+      seenIps.add(t.ip);
+      clean.push({
         ip: t.ip,
         community: String(t.community || 'public').trim().slice(0, 64) || 'public',
         mode: t.mode === 'tplink-http' ? 'tplink-http' : 'snmp',
         username: t.username ? String(t.username).trim().slice(0, 64) : undefined,
         password: t.password !== undefined ? String(t.password).slice(0, 128) : undefined,
-      }))
-      .slice(0, 32);
+      });
+      if (clean.length >= 32) break;
+    }
 
     if (JSON.stringify(clean) === JSON.stringify(this.targets)) {
       if (this.targets.length > 0 && this.active && !this.timer) {
@@ -485,11 +498,16 @@ export class SwitchWatcher {
 
     this.targets = clean;
     this.pollGen++;
+    this.activePollId++;
+    this.busy = false;
+    this.pendingPoll = false;
     const activeIps = new Set(this.targets.map((t) => t.ip));
+    let removed = false;
     for (const ip of Array.from(this.data.keys())) {
       if (!activeIps.has(ip)) {
         this.data.delete(ip);
         clearTpLinkSessionCache(ip);
+        removed = true;
       }
     }
     for (const ackKey of Array.from(this.acknowledgedDown)) {
@@ -511,6 +529,9 @@ export class SwitchWatcher {
       }
     } else {
       this.stopPolling();
+    }
+    if (removed) {
+      this.onChange();
     }
   }
 
@@ -663,6 +684,8 @@ export class SwitchWatcher {
 
   public stop(): void {
     this.active = false;
+    this.activePollId++;
+    this.busy = false;
     this.stopPolling();
   }
 }

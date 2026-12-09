@@ -52,6 +52,7 @@ export interface ArtNetPortInfo {
   merging: boolean;
   outputSacn: boolean;
   inputActive: boolean;
+  inputDisabled?: boolean;
 }
 
 export interface ArtNetDeviceInfo {
@@ -461,6 +462,7 @@ export interface ShowLayout {
   cableLabels?: 'issues' | 'all';
   watchedIps?: string[];
   deviceLabels?: Record<string, string>;
+  vendorOverrides?: Record<string, string>;
   plannedDevices?: PlannedDevice[];
   baseline?: ShowBaseline | null;
   dismissedWarnings?: string[];
@@ -689,7 +691,11 @@ export interface StageMonitorApi {
   getSnapshot: () => Promise<MonitorSnapshot>;
   setDeviceWatched: (ip: string, watched: boolean) => Promise<boolean>;
   setDeviceLabel: (ip: string, label: string) => Promise<boolean>;
-  syncShowMeta: (watchedIps: string[], deviceLabels: Record<string, string>) => Promise<boolean>;
+  syncShowMeta: (
+    watchedIps: string[],
+    deviceLabels: Record<string, string>,
+    vendorOverrides?: Record<string, string>,
+  ) => Promise<boolean>;
   setRackIps: (ips: string[]) => Promise<boolean>;
   setShowMode: (enabled: boolean) => Promise<boolean>;
   setTimecodeState: (tc: TimecodeSnapshot) => Promise<boolean>;
@@ -714,9 +720,9 @@ export interface StageMonitorApi {
     open: (id: string) => Promise<boolean>;
     rename: (id: string, name: string) => Promise<boolean>;
     remove: (id: string) => Promise<boolean>;
-    setNetwork: (network: string) => Promise<boolean>;
+    setNetwork: (network: string, showId?: string) => Promise<boolean>;
     loadLayout: () => Promise<ShowLayout | null>;
-    saveLayout: (layout: ShowLayout) => Promise<boolean>;
+    saveLayout: (layout: ShowLayout, showId?: string) => Promise<boolean>;
     exportShow: () => Promise<ExportResult>;
     importShow: () => Promise<{ id?: string; error?: string } | null>;
     saveTemplate: (name: string, layout: ShowLayout) => Promise<string>;

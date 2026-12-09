@@ -7,6 +7,7 @@ import {
   evaluateCableStatus,
   formatCableLabel,
   getEndpointBounds,
+  isSwitchTelemetryLive,
   rackRect,
   resolveDeptColors,
   SWITCH_MODELS,
@@ -50,8 +51,10 @@ export function renderSignalMapPng({ showName, snapshot, layout, cards }: Export
   }
   for (const z of layout.zones) boxes.push({ x: z.x, y: z.y, w: z.w, h: z.h });
   for (const r of layout.racks) boxes.push(rackRect(r));
+  const labelFontMap = { s: 13, m: 16, l: 22, xl: 30 };
   for (const l of layout.labels) {
-    boxes.push({ x: l.x, y: l.y, w: Math.max(80, l.text.length * 10), h: 30 });
+    const fs = labelFontMap[l.size] || 22;
+    boxes.push({ x: l.x, y: l.y, w: Math.max(80, Math.ceil(l.text.length * fs * 0.62) + 12), h: fs + 12 });
   }
 
   const minX = boxes.length ? Math.min(...boxes.map((b) => b.x)) : 0;
@@ -59,12 +62,17 @@ export function renderSignalMapPng({ showName, snapshot, layout, cards }: Export
   const maxX = boxes.length ? Math.max(...boxes.map((b) => b.x + b.w)) : 900;
   const maxY = boxes.length ? Math.max(...boxes.map((b) => b.y + b.h)) : 560;
 
-  const pad = 48;
+  const pad = 64;
   const headerH = 44;
   const worldW = Math.max(720, Math.ceil(maxX - minX + pad * 2));
   const worldH = Math.max(460, Math.ceil(maxY - minY + pad * 2));
 
-  const scale = 2;
+  // Clamp canvas export scale so giant layouts stay within browser 16384px / 268M px bitmap limits
+  const totalH = worldH + headerH;
+  const scale = Math.max(
+    0.5,
+    Math.min(2, 8192 / Math.max(worldW, totalH), Math.sqrt(64_000_000 / Math.max(1, worldW * totalH))),
+  );
   const canvas = document.createElement('canvas');
   canvas.width = worldW * scale;
   canvas.height = (worldH + headerH) * scale;
@@ -117,7 +125,7 @@ export function renderSignalMapPng({ showName, snapshot, layout, cards }: Export
   }
 
   // Cables (auto + manual)
-  const autoEdges = [...deriveAutoEdges(snapshot, cards), ...deriveSnmpMacEdges(snapshot, layout, cards)];
+  const autoEdges = [...deriveAutoEdges(snapshot, cards, layout), ...deriveSnmpMacEdges(snapshot, layout, cards)];
   for (const edge of autoEdges) {
     const bFrom = getEndpointBounds(edge.fromId, layout, cards);
     const bTo = getEndpointBounds(edge.toId, layout, cards);
@@ -197,14 +205,16 @@ export function renderSignalMapPng({ showName, snapshot, layout, cards }: Export
       ctx.font = '600 11px "Segoe UI", sans-serif';
       ctx.fillText(u.name, ux + 8, uy + 16);
 
+      const sw = u.linkedIp ? snapshot.switches.find((s) => s.ip === u.linkedIp) : undefined;
+      const linkedDev = u.linkedIp ? snapshot.devices.find((d) => d.ip === u.linkedIp) : undefined;
+      const telemetryLive = isSwitchTelemetryLive(sw, linkedDev, snapshot.adapterOffline);
+
       if (u.linkedIp) {
-        const linkedDev = snapshot.devices.find((d) => d.ip === u.linkedIp);
-        const swOk = snapshot.switches.find((s) => s.ip === u.linkedIp)?.ok;
         const devOnline = linkedDev ? linkedDev.online && !linkedDev.danteOffline : null;
         ctx.fillStyle =
-          swOk || devOnline === true
+          telemetryLive || (!snapshot.adapterOffline && devOnline === true)
             ? '#86efac'
-            : devOnline === false
+            : snapshot.adapterOffline || devOnline === false
               ? '#fca5a5'
               : '#94a3b8';
         ctx.font = '10px Consolas, monospace';
@@ -213,17 +223,18 @@ export function renderSignalMapPng({ showName, snapshot, layout, cards }: Export
       }
 
       if (u.type === 'switch') {
-        const sw = u.linkedIp ? snapshot.switches.find((s) => s.ip === u.linkedIp) : undefined;
         const mdl = SWITCH_MODELS.find((m) => m.id === u.model) || SWITCH_MODELS[0];
         const count = Math.min(26, sw?.ports.length || u.ports || mdl.ports);
         for (let p = 0; p < count; p++) {
-          const sp = sw?.ports[p];
+          const sp = telemetryLive ? sw?.ports[p] : undefined;
           const px = ux + 8 + (p % 18) * 16;
           const py = uy + 24 + Math.floor(p / 18) * 11;
           ctx.fillStyle = !sp
             ? '#253044'
             : !sp.up
-              ? '#ef4444'
+              ? sp.downSince
+                ? '#ef4444'
+                : '#253044'
               : sp.prevSpeed && sp.speed && sp.speed < sp.prevSpeed
                 ? '#f59e0b'
                 : '#22c55e';
@@ -248,19 +259,46 @@ export function renderSignalMapPng({ showName, snapshot, layout, cards }: Export
     const dim = cardDimensions(c.id, layout, c.dmxPorts?.length || 0);
     const accent = pos.color || deptColors[c.dept];
 
-    roundRectPath(ctx, pos.x, pos.y, dim.w, dim.h, 11);
-    ctx.fillStyle = '#101520';
+    ctx.save();
+    roundRectPath(ctx, pos.x, pos.y, dim.w, dim.h, 10);
+    ctx.fillStyle = '#131926';
     ctx.fill();
-    ctx.strokeStyle = c.offline ? '#ef4444' : 'rgba(255,255,255,0.16)';
-    ctx.lineWidth = 1.2;
+    ctx.clip();
+
+    // Subtle top-edge highlight sheen
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(pos.x, pos.y + 1.5);
+    ctx.lineTo(pos.x + dim.w, pos.y + 1.5);
+    ctx.stroke();
+    ctx.restore();
+
+    roundRectPath(ctx, pos.x, pos.y, dim.w, dim.h, 10);
+    ctx.strokeStyle =
+      c.offline || c.statusSeverity === 'problem'
+        ? '#ef4444'
+        : c.statusSeverity === 'warn'
+          ? 'rgba(245, 158, 11, 0.65)'
+          : '#2e3b55';
+    ctx.lineWidth = 1.5;
     ctx.stroke();
 
+    // Department icon tile
+    roundRectPath(ctx, pos.x + 12, pos.y + 10, 22, 22, 6);
+    ctx.fillStyle = `${accent}24`;
+    ctx.fill();
+    ctx.strokeStyle = `${accent}60`;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(pos.x + 23, pos.y + 21, 3, 0, Math.PI * 2);
     ctx.fillStyle = accent;
-    ctx.fillRect(pos.x + 1, pos.y + 1, dim.w - 2, 3);
+    ctx.fill();
 
     // Status LED
     ctx.beginPath();
-    ctx.arc(pos.x + dim.w - 14, pos.y + 18, 4, 0, Math.PI * 2);
+    ctx.arc(pos.x + dim.w - 14, pos.y + 21, 3.5, 0, Math.PI * 2);
     ctx.fillStyle =
       c.statusSeverity === 'problem'
         ? '#ef4444'
@@ -274,20 +312,48 @@ export function renderSignalMapPng({ showName, snapshot, layout, cards }: Export
     ctx.fillStyle = '#f1f5f9';
     ctx.font = '600 12.5px "Segoe UI", sans-serif';
     const title = layout.deviceLabels?.[c.id] || pos.customName || c.name;
-    ctx.fillText(title.slice(0, 24), pos.x + 12, pos.y + 23);
+    ctx.fillText(title.slice(0, 22), pos.x + 41, pos.y + 25);
 
     ctx.fillStyle = '#94a3b8';
     ctx.font = '11px "Segoe UI", sans-serif';
-    ctx.fillText(c.sub.slice(0, 28), pos.x + 12, pos.y + 44);
+    ctx.fillText(c.sub.slice(0, 28), pos.x + 12, pos.y + 49);
 
     ctx.fillStyle =
       c.statusSeverity === 'problem'
         ? '#fecaca'
         : c.statusSeverity === 'warn'
           ? '#fcd34d'
-          : '#86efac';
+          : c.statusSeverity === 'info'
+            ? '#60a5fa'
+            : '#86efac';
     ctx.font = '600 11px "Segoe UI", sans-serif';
-    ctx.fillText(c.statusText.slice(0, 28), pos.x + 12, pos.y + dim.h - 14);
+    ctx.fillText(
+      c.statusText.slice(0, 28),
+      pos.x + 12,
+      pos.y + (c.dmxPorts && c.dmxPorts.length > 0 ? 70 : dim.h - 14),
+    );
+
+    if (c.dmxPorts && c.dmxPorts.length > 0) {
+      const innerW = dim.w - 24;
+      const gap = 4;
+      const cellW = Math.floor((innerW - gap * 3) / 4);
+      ctx.font = '600 9px Consolas, monospace';
+      c.dmxPorts.slice(0, 8).forEach((p, idx) => {
+        const col = idx % 4;
+        const row = Math.floor(idx / 4);
+        const px = pos.x + 12 + col * (cellW + gap);
+        const py = pos.y + 82 + row * 20;
+        const tag = `P${p.port}·U${p.universe}`;
+        roundRectPath(ctx, px, py, cellW, 16, 4);
+        ctx.fillStyle = p.dropped ? '#3b151e' : p.active ? '#11291c' : '#1b2230';
+        ctx.fill();
+        ctx.strokeStyle = p.dropped ? '#ef4444' : p.active ? '#22c55e' : '#334155';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = p.dropped ? '#fecaca' : p.active ? '#86efac' : '#94a3b8';
+        ctx.fillText(tag, px + 5, py + 11);
+      });
+    }
   }
 
   ctx.restore();

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import type { ShowLayout } from '../../shared/types';
-import { cardDimensions, rackRect, type MapCardModel } from './signalMapHelpers';
+import { cardDimensions, getEndpointBounds, rackRect, type MapCardModel } from './signalMapHelpers';
 import type { MapSelection } from './InspectorPanel';
 
 export interface SearchHit {
@@ -60,6 +60,9 @@ export const MapSearchModal: React.FC<MapSearchModalProps> = ({
     const list: SearchHit[] = [];
 
     for (const c of cards) {
+      if (layout.racks.some((r) => r.units.some((u) => u.linkedIp === c.id))) {
+        continue;
+      }
       const pos = layout.cards[c.id] || { x: 40, y: 40 };
       const dim = cardDimensions(c.id, layout, c.dmxPorts?.length || 0);
       const name = layout.deviceLabels?.[c.id] || pos.customName || c.name;
@@ -131,14 +134,36 @@ export const MapSearchModal: React.FC<MapSearchModalProps> = ({
       }
     }
 
+    const resolveEndpointLabel = (id: string): string => {
+      const card = cards.find((item) => item.id === id);
+      if (card) return layout.deviceLabels?.[card.id] || layout.cards[card.id]?.customName || card.name;
+      for (const r of layout.racks) {
+        if (r.id === id) return r.name;
+        const unit = r.units.find((item) => item.id === id);
+        if (unit) return `${unit.name} (${r.name})`;
+      }
+      return id;
+    };
+
     for (const c of layout.cables) {
-      const hay = `${c.label || ''} ${c.signal} ${c.fromId} ${c.toId}`.toLowerCase();
+      const fromLabel = resolveEndpointLabel(c.fromId);
+      const toLabel = resolveEndpointLabel(c.toId);
+      const hay = `${c.label || ''} ${c.signal} ${fromLabel} ${toLabel} ${c.fromId} ${c.toId}`.toLowerCase();
       if (!q || hay.includes(q)) {
-        const b = { x: 40, y: 40, w: 120, h: 60 };
+        const bFrom = getEndpointBounds(c.fromId, layout, cards);
+        const bTo = getEndpointBounds(c.toId, layout, cards);
+        const b = bFrom && bTo
+          ? {
+              x: Math.round(((bFrom.x + bFrom.w / 2) + (bTo.x + bTo.w / 2)) / 2) - 80,
+              y: Math.round(((bFrom.y + bFrom.h / 2) + (bTo.y + bTo.h / 2)) / 2) - 40,
+              w: 160,
+              h: 80,
+            }
+          : bFrom || bTo || { x: 40, y: 40, w: 120, h: 60 };
         list.push({
           key: `cable:${c.id}`,
           title: c.label || `${c.signal.toUpperCase()} Cable`,
-          subtitle: `${c.fromId}${c.fromPort ? ` P${c.fromPort}` : ''} → ${c.toId}${c.toPort ? ` P${c.toPort}` : ''}`,
+          subtitle: `${fromLabel}${c.fromPort ? ` P${c.fromPort}` : ''} → ${toLabel}${c.toPort ? ` P${c.toPort}` : ''}`,
           badge: 'CABLE',
           selection: { kind: 'cable', id: c.id },
           box: b,

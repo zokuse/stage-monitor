@@ -16,6 +16,9 @@ import {
   getEndpointBounds,
   getVisibleMapCards,
   guessSwitchModel,
+  isSwitchTelemetryLive,
+  placeNonOverlappingLabelY,
+  type PlacedLabelBox,
   rackRect,
   SWITCH_MODELS,
   switchModelSupportsSnmp,
@@ -918,7 +921,12 @@ describe('signalMapHelpers', () => {
       slotCount: 1,
     });
     expect(vPath?.bulge).toBe(false);
-    expect(vPath?.start.y).toBe(40 + 104 + 22);
+    const srcCardH = cardDimensions(
+      '10.0.0.20',
+      vLayout,
+      cards.find((c) => c.id === '10.0.0.20')?.dmxPorts?.length || 0,
+    ).h;
+    expect(vPath?.start.y).toBe(40 + srcCardH);
     expect(vPath?.end.y).toBe(260);
   });
 
@@ -1140,5 +1148,320 @@ describe('signalMapHelpers', () => {
     });
     const cardsPending = getVisibleMapCards(buildMapCards(snapPendingProbe, layout), layout);
     expect(deriveSnmpMacEdges(snapPendingProbe, layout, cardsPending)).toHaveLength(0);
+  });
+
+  it('orders multi-universe Art-Net route edges ascending U0..U7 and stacks hover labels strictly top-to-bottom', () => {
+    const consoleDev = {
+      ip: '2.0.0.2',
+      mac: 'aa:bb:cc:dd:ee:02',
+      macHistory: ['aa:bb:cc:dd:ee:02'],
+      vendor: 'MA Lighting',
+      isRandomMac: false,
+      isSelf: false,
+      onPrimarySubnet: true,
+      onAnyAdapterSubnet: true,
+      latencyMs: 1,
+      firstSeen: 1000,
+      lastSeen: 2000,
+      online: true,
+      watched: false,
+      missedProbes: 0,
+      label: 'grandMA2',
+      seenBy: { ping: true, artnetDmx: true },
+      department: 'lighting' as const,
+      kind: 'console' as const,
+      displayName: 'grandMA2',
+    };
+    const node8 = {
+      ip: '2.0.0.10',
+      mac: 'aa:bb:cc:dd:ee:10',
+      macHistory: ['aa:bb:cc:dd:ee:10'],
+      vendor: 'APRIL',
+      isRandomMac: false,
+      isSelf: false,
+      onPrimarySubnet: true,
+      onAnyAdapterSubnet: true,
+      latencyMs: 1,
+      firstSeen: 1000,
+      lastSeen: 2000,
+      online: true,
+      watched: false,
+      missedProbes: 0,
+      label: 'ArtNet8-RDM-DMXO',
+      seenBy: { artnetReply: true },
+      department: 'lighting' as const,
+      kind: 'node' as const,
+      displayName: 'ArtNet8-RDM-DMXO',
+      artnet: {
+        shortName: 'ArtNet8-RDM-DMXO',
+        longName: 'ArtNet8-RDM-DMXO',
+        nodeReport: 'OK',
+        style: 'node' as const,
+        oem: 0,
+        esta: 0,
+        mac: 'aa:bb:cc:dd:ee:10',
+        lastReply: 2000,
+        ports: [0, 1, 2, 3, 4, 5, 6, 7].map((u) => ({
+          port: u % 4,
+          bindIndex: u < 4 ? 1 : 2,
+          canOutput: true,
+          canInput: false,
+          portType: 0,
+          outUniverse: u,
+          inUniverse: 0,
+          outputActive: true,
+          merging: false,
+          outputSacn: false,
+          inputActive: false,
+        })),
+      },
+    };
+    const outOfOrderUniverses = [7, 3, 0, 5, 1, 6, 2, 4];
+    const snap = baseSnapshot({
+      devices: [consoleDev, node8],
+      artnetFlows: outOfOrderUniverses.map((u) => ({
+        src: '2.0.0.2',
+        universe: u,
+        rate: 44,
+        total: 100,
+        active: true,
+        firstSeen: 1000,
+        lastSeen: 2000,
+        age: 0,
+        seqJumps: 0,
+      })),
+    });
+    const layout: ShowLayout = {
+      version: 1,
+      cards: { '2.0.0.2': { x: 40, y: 240 }, '2.0.0.10': { x: 420, y: 140 } },
+      zones: [],
+      racks: [],
+      cables: [],
+      labels: [],
+    };
+    const cards = getVisibleMapCards(buildMapCards(snap, layout), layout);
+    const edges = deriveAutoEdges(snap, cards, layout);
+    expect(edges.map((e) => e.label)).toEqual([
+      'Art-Net U0',
+      'Art-Net U1',
+      'Art-Net U2',
+      'Art-Net U3',
+      'Art-Net U4',
+      'Art-Net U5',
+      'Art-Net U6',
+      'Art-Net U7',
+    ]);
+
+    const boxes: PlacedLabelBox[] = [];
+    // Simulate a centered 8-universe Art-Net bundle around Y=210, then place Monitor Link down nearby
+    const placedYs = edges.map((edge, idx) =>
+      placeNonOverlappingLabelY(boxes, 260, Math.round(210 + (idx - 3.5) * 24), edge.label, 'down'),
+    );
+    for (let i = 1; i < placedYs.length; i++) {
+      expect(placedYs[i]).toBeGreaterThanOrEqual(placedYs[i - 1] + 24);
+    }
+    const monitorY = placeNonOverlappingLabelY(boxes, 195, 138, '✕ Monitor Link down', 'nearest');
+    // Must stay close to its own wire midpoint (~138) just above U0 (126), NOT pushed below U7 (294+)
+    expect(monitorY).toBeLessThanOrEqual(138);
+    expect(Math.abs(monitorY - 138)).toBeLessThanOrEqual(48);
+
+    // 1. Unplugging switch port wired to the Art-Net node must immediately break Art-Net route edges
+    //    and clear stale green DMX port pills even before ArtPoll marks node.online = false
+    const layoutWithSwitchPort: ShowLayout = {
+      ...layout,
+      racks: [
+        {
+          id: 'rk-sw',
+          name: 'Switch',
+          x: 20,
+          y: 20,
+          size: 1,
+          units: [{ id: 'u-sg', type: 'switch', name: 'TL-SG105E', model: 'tl-sg105e', ports: 5, linkedIp: '2.0.0.1' }],
+        },
+      ],
+      cables: [
+        { id: 'c-node', fromId: 'u-sg', fromPort: 2, toId: '2.0.0.10', signal: 'network', color: '#38BDF8' },
+      ],
+    };
+    const snapPortDown = baseSnapshot({
+      devices: [consoleDev, node8],
+      artnetFlows: snap.artnetFlows,
+      switches: [
+        {
+          ip: '2.0.0.1',
+          ok: true,
+          mode: 'tplink-http',
+          ports: [
+            { n: 1, name: 'Port 1', up: true, speed: 1000, prevSpeed: null, inErrors: 0, errorsRising: false, poe: false, macs: [], downSince: null },
+            { n: 2, name: 'Port 2', up: false, speed: null, prevSpeed: 100, inErrors: 0, errorsRising: false, poe: false, macs: [], downSince: 1900 },
+          ],
+        },
+      ],
+    });
+    const cardsPortDown = getVisibleMapCards(buildMapCards(snapPortDown, layoutWithSwitchPort), layoutWithSwitchPort);
+    expect(cardsPortDown.find((c) => c.id === '2.0.0.10')?.dmxPorts?.every((p) => !p.active)).toBe(true);
+    const edgesPortDown = deriveAutoEdges(snapPortDown, cardsPortDown, layoutWithSwitchPort);
+    expect(edgesPortDown).toHaveLength(8);
+    expect(edgesPortDown.every((e) => !e.active)).toBe(true);
+    expect(edgesPortDown[0]?.downLabel).toBe('✕ Art-Net U0 · no link');
+
+    // 2. Without switch cable, offline node.online = false also breaks route edges & clears green pills
+    const snapNodeOffline = baseSnapshot({
+      devices: [consoleDev, { ...node8, online: false }],
+      artnetFlows: snap.artnetFlows,
+    });
+    const cardsNodeOffline = getVisibleMapCards(buildMapCards(snapNodeOffline, layout), layout);
+    expect(cardsNodeOffline.find((c) => c.id === '2.0.0.10')?.dmxPorts?.every((p) => !p.active)).toBe(true);
+    const edgesNodeOffline = deriveAutoEdges(snapNodeOffline, cardsNodeOffline, layout);
+    expect(edgesNodeOffline.every((e) => !e.active)).toBe(true);
+    expect(edgesNodeOffline[0]?.downLabel).toBe('✕ Art-Net U0 · no link');
+  });
+
+  it('routes auto-edges to rack-linked devices, gates stale switch telemetry, preserves physical Art-Net port numbers, and generates sACN edges', () => {
+    const baseDev = baseSnapshot().devices[0];
+    const consoleDev = { ...baseDev, ip: '10.0.0.2', isSelf: false, displayName: 'Console', artnet: null };
+    const nodeInRack = {
+      ...baseDev,
+      ip: '10.0.0.30',
+      mac: '00:11:22:33:44:30',
+      displayName: 'Rack Node',
+      artnet: {
+        shortName: 'RackNode',
+        longName: 'Rack Node',
+        nodeReport: 'OK',
+        style: 'node' as const,
+        oem: 0,
+        esta: 0,
+        mac: '00:11:22:33:44:30',
+        lastReply: 2000,
+        ports: [
+          {
+            port: 0,
+            bindIndex: 1,
+            canOutput: false,
+            canInput: true,
+            portType: 0x40,
+            outUniverse: 0,
+            inUniverse: 0,
+            outputActive: false,
+            merging: false,
+            outputSacn: false,
+            inputActive: true,
+          },
+          {
+            port: 1,
+            bindIndex: 1,
+            canOutput: true,
+            canInput: false,
+            portType: 0x80,
+            outUniverse: 1,
+            inUniverse: 0,
+            outputActive: true,
+            merging: false,
+            outputSacn: false,
+            inputActive: false,
+          },
+          {
+            port: 2,
+            bindIndex: 1,
+            canOutput: true,
+            canInput: false,
+            portType: 0x80,
+            outUniverse: 5,
+            inUniverse: 0,
+            outputActive: true,
+            merging: false,
+            outputSacn: true,
+            inputActive: false,
+          },
+        ],
+      },
+    };
+    const swOfflineNode = { ...baseDev, ip: '10.0.0.99', mac: '00:11:22:33:44:99', online: false, artnet: null };
+
+    const snap = baseSnapshot({
+      devices: [consoleDev, nodeInRack, swOfflineNode],
+      artnetFlows: [
+        // Flow on U5 must NOT match Port 3 because Port 3 is sACN mode; Flow on U1 matches Port 2
+        { src: '10.0.0.2', universe: 1, rate: 44, total: 10, active: true, firstSeen: 1000, lastSeen: 2000, age: 0, seqJumps: 0 },
+        { src: '10.0.0.2', universe: 5, rate: 44, total: 10, active: true, firstSeen: 1000, lastSeen: 2000, age: 0, seqJumps: 0 },
+      ],
+      sacnFlows: [
+        { src: '10.0.0.2', cid: 'cid1', name: 'Desk', universe: 5, priority: 100, rate: 44, total: 10, active: true, terminated: false, firstSeen: 1000, lastSeen: 2000, age: 0 },
+      ],
+      switches: [
+        {
+          ip: '10.0.0.1',
+          ok: true,
+          stale: false,
+          mode: 'snmp',
+          ports: [
+            { n: 1, name: 'P1', up: true, speed: 1000, prevSpeed: null, inErrors: 0, errorsRising: false, poe: false, macs: ['00:11:22:33:44:30'], downSince: null },
+            { n: 2, name: 'P2', up: true, speed: 1000, prevSpeed: null, inErrors: 0, errorsRising: false, poe: false, macs: ['00:11:22:33:44:99'], downSince: null },
+          ],
+        },
+      ],
+    });
+
+    const layout: ShowLayout = {
+      version: 1,
+      cards: { '10.0.0.2': { x: 40, y: 40 }, '10.0.0.99': { x: 40, y: 200 } },
+      zones: [],
+      racks: [
+        {
+          id: 'rk-main',
+          name: 'Main Rack',
+          x: 420,
+          y: 40,
+          size: 4,
+          units: [
+            { id: 'u-sw', type: 'switch', name: 'Core SW', model: 'gigacore10', ports: 10, linkedIp: '10.0.0.1' },
+            { id: 'u-node', type: 'node', name: 'Rack DMX Node', ports: 4, linkedIp: '10.0.0.30' },
+          ],
+        },
+      ],
+      cables: [
+        { id: 'c-dmx-p2', fromId: 'u-node', fromPort: 2, toId: '10.0.0.2', signal: 'dmx', color: '#F59E0B' },
+      ],
+      labels: [],
+    };
+
+    // Physical port numbering: Port 1 is Input, Port 2 is Out U1, Port 3 is sACN Out U5
+    const allCards = buildMapCards(snap, layout);
+    const nodeCard = allCards.find((c) => c.id === '10.0.0.30')!;
+    expect(nodeCard.dmxPorts).toEqual([
+      { port: 2, universe: 1, active: true, merging: false },
+      { port: 3, universe: 5, active: true, merging: false },
+    ]);
+    expect(formatCableLabel(layout.cables[0], snap, layout)).toBe('Out 2 · U1');
+
+    // Floating card is hidden because node is inside rack, yet auto-edges route to 'u-node'
+    const visibleCards = getVisibleMapCards(allCards, layout);
+    const edges = deriveAutoEdges(snap, visibleCards, layout);
+    expect(edges.find((e) => e.id === 'auto-art-10.0.0.2-10.0.0.30-1')).toMatchObject({
+      fromId: '10.0.0.2',
+      toId: 'u-node',
+      active: true,
+    });
+    expect(edges.find((e) => e.id === 'auto-art-10.0.0.2-10.0.0.30-5')).toBeUndefined();
+    expect(edges.find((e) => e.id === 'auto-sacn-10.0.0.2-10.0.0.30-5')).toMatchObject({
+      fromId: '10.0.0.2',
+      toId: 'u-node',
+      label: 'sACN U5',
+      active: true,
+    });
+
+    // SNMP MAC edges: rack node routes to 'u-node', while offline peer (swOfflineNode) gets no green wire
+    const snmpEdges = deriveSnmpMacEdges(snap, layout, visibleCards);
+    expect(snmpEdges.find((e) => e.id === 'snmp-u-sw-p1-10.0.0.30')?.toId).toBe('u-node');
+    expect(snmpEdges.find((e) => e.id === 'snmp-u-sw-p2-10.0.0.99')).toBeUndefined();
+
+    // Stale switch telemetry suppresses SNMP MAC wires cleanly
+    const staleSnap = baseSnapshot({
+      ...snap,
+      switches: [{ ...snap.switches[0], stale: true }],
+    });
+    expect(isSwitchTelemetryLive(staleSnap.switches[0], undefined, false)).toBe(false);
+    expect(deriveSnmpMacEdges(staleSnap, layout, visibleCards).filter((e) => e.id.startsWith('snmp-'))).toHaveLength(0);
   });
 });

@@ -43,9 +43,21 @@ export const ShowsView: React.FC<ShowsViewProps> = ({
   const [newShowName, setNewShowName] = useState('');
   const [newTplName, setNewTplName] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  const renameCancelRef = useRef(false);
   const [renameText, setRenameText] = useState('');
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const confirmTimerRef = useRef<number | null>(null);
+
+  const runBusy = async (fn: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await fn();
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -62,7 +74,7 @@ export const ShowsView: React.FC<ShowsViewProps> = ({
         confirmTimerRef.current = null;
       }
       setConfirmDeleteKey(null);
-      void action();
+      void runBusy(action);
       return;
     }
     setConfirmDeleteKey(key);
@@ -78,13 +90,13 @@ export const ShowsView: React.FC<ShowsViewProps> = ({
   const handleCreate = async () => {
     const name = newShowName.trim() || `Show ${showsData.shows.length + 1}`;
     setNewShowName('');
-    await onCreateShow(name, null);
+    await runBusy(() => onCreateShow(name, null));
   };
 
   const handleSaveTemplate = async () => {
     const name = newTplName.trim() || 'Rack & Map Template';
     setNewTplName('');
-    await onSaveTemplate(name, currentLayout);
+    await runBusy(() => onSaveTemplate(name, currentLayout));
   };
 
   return (
@@ -95,11 +107,11 @@ export const ShowsView: React.FC<ShowsViewProps> = ({
           <h1 style={{ fontSize: 24, margin: 0 }}>Manage Shows</h1>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <button type="button" className="btn" onClick={() => void onImportShow()}>
+          <button type="button" className="btn" disabled={busy} onClick={() => void runBusy(onImportShow)}>
             <Upload size={14} />
             Import .stagemonitor
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => void onExportShow()}>
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void runBusy(onExportShow)}>
             <Download size={14} />
             Export Current Show
           </button>
@@ -130,7 +142,7 @@ export const ShowsView: React.FC<ShowsViewProps> = ({
                 if (e.key === 'Enter') void handleCreate();
               }}
             />
-            <button type="button" className="btn btn-sm btn-primary" onClick={() => void handleCreate()}>
+            <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void handleCreate()}>
               <Plus size={14} />
               Create Blank Show
             </button>
@@ -151,12 +163,24 @@ export const ShowsView: React.FC<ShowsViewProps> = ({
                       autoFocus
                       onChange={(e) => setRenameText(e.target.value)}
                       onBlur={() => {
-                        if (renameText.trim()) void onRenameShow(s.id, renameText.trim());
+                        if (renameCancelRef.current) {
+                          renameCancelRef.current = false;
+                          setRenamingId(null);
+                          return;
+                        }
+                        const trimmed = renameText.trim();
+                        if (trimmed && trimmed !== s.name) void runBusy(() => onRenameShow(s.id, trimmed));
                         setRenamingId(null);
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') e.currentTarget.blur();
-                        if (e.key === 'Escape') setRenamingId(null);
+                        if (e.key === 'Enter') {
+                          renameCancelRef.current = false;
+                          e.currentTarget.blur();
+                        }
+                        if (e.key === 'Escape') {
+                          renameCancelRef.current = true;
+                          setRenamingId(null);
+                        }
                       }}
                     />
                   ) : (
@@ -179,7 +203,8 @@ export const ShowsView: React.FC<ShowsViewProps> = ({
                     <button
                       type="button"
                       className="btn btn-sm btn-primary"
-                      onClick={() => void onOpenShow(s.id)}
+                      disabled={busy}
+                      onClick={() => void runBusy(() => onOpenShow(s.id))}
                     >
                       <FolderOpen size={13} />
                       Open
@@ -189,6 +214,7 @@ export const ShowsView: React.FC<ShowsViewProps> = ({
                     type="button"
                     className="btn btn-sm btn-ghost"
                     onClick={() => {
+                      renameCancelRef.current = false;
                       setRenamingId(s.id);
                       setRenameText(s.name);
                     }}
@@ -256,7 +282,8 @@ export const ShowsView: React.FC<ShowsViewProps> = ({
                   <button
                     type="button"
                     className="btn btn-sm btn-primary"
-                    onClick={() => void onCreateFromTemplate(t.id, `${t.name} Show`)}
+                    disabled={busy}
+                    onClick={() => void runBusy(() => onCreateFromTemplate(t.id, `${t.name} Show`))}
                   >
                     <Plus size={13} />
                     New Show from Template
@@ -291,7 +318,8 @@ export const ShowsView: React.FC<ShowsViewProps> = ({
                 <button
                   type="button"
                   className="btn btn-sm btn-primary"
-                  onClick={() => void onCreateShow(bt.name, bt.layout)}
+                  disabled={busy}
+                  onClick={() => void runBusy(() => onCreateShow(bt.name, bt.layout))}
                 >
                   <Plus size={13} />
                   Use Starter Rig
