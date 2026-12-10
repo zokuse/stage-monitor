@@ -319,7 +319,16 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
               : `Health diagnostics (${severityLabel(overall)}${activeAlertCount > 0 ? `: ${activeAlertCount}` : ''})`
           }
         >
-          {hasResults ? <span className={`dot ${overall}`} /> : <ShieldCheck size={14} />}
+          <ShieldCheck
+            size={14}
+            color={
+              hasResults && overall === 'problem'
+                ? 'var(--problem)'
+                : hasResults && overall === 'warn'
+                  ? 'var(--warn)'
+                  : undefined
+            }
+          />
           <span>Health</span>
           {hasResults && activeAlertCount > 0 && (
             <span className={`nav-tab-count sev-${overall} mono`}>{activeAlertCount}</span>
@@ -331,7 +340,7 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
         <div className="conn-tool-group">
           <button
             type="button"
-            className={`nic-pill ${activeView === 'setup' ? 'active' : ''}`}
+            className={`nic-pill ${activeView === 'setup' ? 'active' : ''} ${snapshot?.adapterOffline ? 'is-offline' : ''}`}
             disabled={isScanning}
             onClick={() => onSelectView('setup')}
             title={
@@ -342,7 +351,6 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
           >
             {snapshot?.iface ? (
               <>
-                <span className={`dot ${snapshot.adapterOffline ? 'problem' : 'ok'}`} />
                 <span className="mono nic-addr">
                   {snapshot.iface.address}/{snapshot.iface.prefix}
                 </span>

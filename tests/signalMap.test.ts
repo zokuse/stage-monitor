@@ -1464,4 +1464,105 @@ describe('signalMapHelpers', () => {
     expect(isSwitchTelemetryLive(staleSnap.switches[0], undefined, false)).toBe(false);
     expect(deriveSnmpMacEdges(staleSnap, layout, visibleCards).filter((e) => e.id.startsWith('snmp-'))).toHaveLength(0);
   });
+
+  it('attaches liveArtTc metadata to real device cards sending active Art-Net TC (combined and standalone)', () => {
+    const snap = baseSnapshot({
+      devices: [
+        {
+          ip: '2.0.0.3',
+          mac: 'aa:bb:cc:dd:ee:03',
+          macHistory: ['aa:bb:cc:dd:ee:03'],
+          vendor: 'ASUS',
+          isRandomMac: false,
+          isSelf: true,
+          onPrimarySubnet: true,
+          onAnyAdapterSubnet: true,
+          latencyMs: 0,
+          firstSeen: 1000,
+          lastSeen: 2000,
+          online: true,
+          watched: false,
+          missedProbes: 0,
+          label: 'This Computer',
+          seenBy: { self: true, artnetDmx: true, artTc: true },
+          department: 'lighting',
+          kind: 'laptop',
+          displayName: 'This Computer',
+        },
+        {
+          ip: '2.0.0.20',
+          mac: 'aa:bb:cc:dd:ee:20',
+          macHistory: ['aa:bb:cc:dd:ee:20'],
+          vendor: 'Timecode Box',
+          isRandomMac: false,
+          isSelf: false,
+          onPrimarySubnet: true,
+          onAnyAdapterSubnet: true,
+          latencyMs: 1,
+          firstSeen: 1000,
+          lastSeen: 2000,
+          online: true,
+          watched: false,
+          missedProbes: 0,
+          label: 'TC Gen',
+          seenBy: { artTc: true },
+          department: 'timecode',
+          kind: 'console',
+          displayName: 'TC Gen',
+        },
+        {
+          ip: '2.0.0.21',
+          mac: 'aa:bb:cc:dd:ee:21',
+          macHistory: ['aa:bb:cc:dd:ee:21'],
+          vendor: 'Timecode Box',
+          isRandomMac: false,
+          isSelf: false,
+          onPrimarySubnet: true,
+          onAnyAdapterSubnet: true,
+          latencyMs: 1,
+          firstSeen: 1000,
+          lastSeen: 2000,
+          online: true,
+          watched: false,
+          missedProbes: 0,
+          label: 'Stopped TC',
+          seenBy: { artTc: true },
+          department: 'timecode',
+          kind: 'console',
+          displayName: 'Stopped TC',
+        },
+      ],
+      artnetFlows: [
+        { src: '2.0.0.3', universe: 0, rate: 30, total: 300, active: true, firstSeen: 1000, lastSeen: 2000, age: 50, seqJumps: 0 },
+      ],
+      artTimecode: [
+        { src: '2.0.0.3', tc: '01:02:03:04', fps: '30', age: 120 },
+        { src: '2.0.0.20', tc: '02:03:04:05', fps: '25', age: 80 },
+        { src: '2.0.0.21', tc: '03:04:05:06', fps: '30', age: 5000 },
+      ],
+    });
+
+    const cards = buildMapCards(snap);
+    const selfCard = cards.find((c) => c.id === '2.0.0.3')!;
+    expect(selfCard.statusText).toBe('Art-Net U0 · 30 Hz · TC 01:02:03:04');
+    expect(selfCard.liveArtTc).toEqual({
+      src: '2.0.0.3',
+      prefix: 'Art-Net U0 · 30 Hz · TC ',
+      includeFps: false,
+      fallbackTc: '01:02:03:04',
+    });
+
+    const pureTcCard = cards.find((c) => c.id === '2.0.0.20')!;
+    expect(pureTcCard.statusText).toBe('Art-Net TC 02:03:04:05 · 25 fps');
+    expect(pureTcCard.liveArtTc).toEqual({
+      src: '2.0.0.20',
+      prefix: 'Art-Net TC ',
+      includeFps: true,
+      fallbackTc: '02:03:04:05 · 25 fps',
+    });
+
+    const stoppedTcCard = cards.find((c) => c.id === '2.0.0.21')!;
+    expect(stoppedTcCard.statusText).toBe('Art-Net TC stopped');
+    expect(stoppedTcCard.liveArtTc).toBeUndefined();
+  });
 });

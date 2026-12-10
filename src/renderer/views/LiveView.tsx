@@ -16,6 +16,7 @@ import {
 import { classifyProtocolListener } from '../../shared/alerts';
 import type { DmxSubscription, EngineEvent, MonitorSnapshot } from '../../shared/types';
 import { DeviceTable } from '../components/DeviceTable';
+import { EventLogRow } from '../components/EventLogRow';
 
 interface LiveViewProps {
   snapshot: MonitorSnapshot;
@@ -354,12 +355,7 @@ export const LiveView: React.FC<LiveViewProps> = ({
               ) : (
                 <>
                   {filteredEvents.slice(0, 120).map((ev) => (
-                    <li key={ev.id} className={`event-item sev-${ev.severity}`}>
-                      <span className="event-time">
-                        {new Date(ev.timestamp).toLocaleTimeString()}
-                      </span>
-                      <span>{ev.message}</span>
-                    </li>
+                    <EventLogRow key={ev.id} event={ev} />
                   ))}
                   {filteredEvents.length > 120 && (
                     <li className="event-trunc-note">

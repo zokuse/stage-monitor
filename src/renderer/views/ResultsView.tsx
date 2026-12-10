@@ -27,6 +27,8 @@ import type {
   MonitorSnapshot,
   ReportFormat,
 } from '../../shared/types';
+import { LiveTimecodeText } from '../components/LiveTimecodeText';
+import type { LiveTcSource } from '../timecode/timecodeManager';
 
 interface ResultsViewProps {
   snapshot: MonitorSnapshot;
@@ -75,6 +77,7 @@ interface SenderRow {
   state: 'ok' | 'warn' | 'problem';
   dmx?: DmxSubscription;
   isTimecode?: boolean;
+  liveTcSource?: LiveTcSource;
 }
 
 export const ResultsView: React.FC<ResultsViewProps> = ({
@@ -240,13 +243,15 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       });
     }
     for (const a of snapshot.artTimecode) {
+      const live = a.age < 3000;
       rows.push({
         source: `${devName(a.src)} (${a.src})`,
         protocol: 'Art-Net Timecode',
         detail: a.tc,
-        rate: a.age < 3000 ? `${a.fps} fps` : 'Stopped',
-        state: a.age < 3000 ? 'ok' : 'warn',
+        rate: live ? `${a.fps} fps` : 'Stopped',
+        state: live ? 'ok' : 'warn',
         isTimecode: true,
+        liveTcSource: live ? { kind: 'arttc', src: a.src } : undefined,
       });
     }
     for (const m of snapshot.timecode.mtc.filter((x) => x.seen)) {
@@ -257,6 +262,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         rate: m.running ? m.fpsLabel || 'Running' : 'Stopped',
         state: m.running ? (m.jumpsRecent ? 'warn' : 'ok') : 'warn',
         isTimecode: true,
+        liveTcSource: m.running ? { kind: 'mtc', name: m.name } : undefined,
       });
     }
     if (snapshot.timecode.ltc) {
@@ -268,6 +274,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         rate: l.running ? l.fpsLabel || 'Running' : 'Idle',
         state: l.running ? (l.jumpsRecent ? 'warn' : 'ok') : 'warn',
         isTimecode: true,
+        liveTcSource: l.running ? { kind: 'ltc' } : undefined,
       });
     }
 
@@ -701,7 +708,11 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     <td>{row.protocol}</td>
                     <td className="mono">
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span>{row.detail}</span>
+                        {row.liveTcSource ? (
+                          <LiveTimecodeText source={row.liveTcSource} fallback={row.detail} />
+                        ) : (
+                          <span>{row.detail}</span>
+                        )}
                         {row.dmx && onInspectDmx && (
                           <button
                             type="button"

@@ -129,6 +129,13 @@ export interface DmxPortBadge {
   merging: boolean;
 }
 
+export interface MapCardLiveArtTc {
+  src: string;
+  prefix: string;
+  includeFps: boolean;
+  fallbackTc: string;
+}
+
 export interface MapCardModel {
   id: string;
   ip: string;
@@ -138,6 +145,7 @@ export interface MapCardModel {
   kind: DeviceKind;
   statusSeverity: DiagnosticSeverity;
   statusText: string;
+  liveArtTc?: MapCardLiveArtTc;
   subnetText?: string;
   subnetSeverity?: DiagnosticSeverity;
   dmxPorts?: DmxPortBadge[];
@@ -165,6 +173,7 @@ export function buildMapCards(snap: MonitorSnapshot, layout?: ShowLayout): MapCa
       layout?.deviceLabels?.[d.ip] || layout?.cards[d.ip]?.customName || d.displayName;
     let statusSeverity: DiagnosticSeverity = 'ok';
     let statusText = 'Online';
+    let liveArtTc: MapCardLiveArtTc | undefined;
     let subnetText: string | undefined;
     let subnetSeverity: DiagnosticSeverity | undefined;
 
@@ -196,6 +205,17 @@ export function buildMapCards(snap: MonitorSnapshot, layout?: ShowLayout): MapCa
       subnetSeverity = 'warn';
     }
 
+    const attachCombinedArtTc = () => {
+      if (!artTcActive || !artTc) return;
+      liveArtTc = {
+        src: artTc.src,
+        prefix: `${statusText} · TC `,
+        includeFps: false,
+        fallbackTc: artTc.tc,
+      };
+      statusText += ` · TC ${artTc.tc}`;
+    };
+
     if (d.macHistory.length > 1) {
       statusSeverity = 'problem';
       statusText = 'IP Conflict!';
@@ -211,26 +231,34 @@ export function buildMapCards(snap: MonitorSnapshot, layout?: ShowLayout): MapCa
       const uStr = summarizeUniverses(artFlows.map((f) => f.universe));
       const rate = Math.max(...artFlows.map((f) => f.rate));
       statusText = anyStopped ? `Art-Net ${uStr} stopped` : `Art-Net ${uStr} · ${rate} Hz`;
-      if (artTcActive && artTc) statusText += ` · TC ${artTc.tc}`;
+      attachCombinedArtTc();
     } else if (sacnFlows.length > 0) {
       const anyStopped = sacnFlows.some((f) => !f.active);
       statusSeverity = anyStopped ? 'warn' : 'ok';
       const uStr = summarizeUniverses(sacnFlows.map((f) => f.universe));
       const rate = Math.max(...sacnFlows.map((f) => f.rate));
       statusText = anyStopped ? `sACN ${uStr} stopped` : `sACN ${uStr} · ${rate} Hz`;
-      if (artTcActive && artTc) statusText += ` · TC ${artTc.tc}`;
+      attachCombinedArtTc();
     } else if (oscFlows.length > 0) {
       const anyActive = oscFlows.some((f) => f.active);
       statusSeverity = anyActive ? 'ok' : 'warn';
       statusText = anyActive ? 'OSC active' : 'OSC quiet';
-      if (artTcActive && artTc) statusText += ` · TC ${artTc.tc}`;
+      attachCombinedArtTc();
     } else if (d.dante) {
       const isLeader = snap.ptpClocks.some((c) => c.src === d.ip && !c.stopped && c.version === 1);
       statusSeverity = 'ok';
       statusText = isLeader ? 'Dante · Clock Leader' : 'Dante Online';
-      if (artTcActive && artTc) statusText += ` · TC ${artTc.tc}`;
+      attachCombinedArtTc();
     } else if (artTc && (artTcActive || (!d.artnet && !d.isSelf))) {
       statusSeverity = artTcActive ? 'ok' : 'info';
+      if (artTcActive) {
+        liveArtTc = {
+          src: artTc.src,
+          prefix: 'Art-Net TC ',
+          includeFps: true,
+          fallbackTc: `${artTc.tc} · ${artTc.fps} fps`,
+        };
+      }
       statusText = artTcActive
         ? `Art-Net TC ${artTc.tc} · ${artTc.fps} fps`
         : 'Art-Net TC stopped';
@@ -269,6 +297,7 @@ export function buildMapCards(snap: MonitorSnapshot, layout?: ShowLayout): MapCa
       kind: d.kind,
       statusSeverity,
       statusText,
+      liveArtTc,
       subnetText,
       subnetSeverity,
       dmxPorts: dmxPorts && dmxPorts.length > 0 ? dmxPorts : undefined,

@@ -1848,6 +1848,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
 
   const tcHeaderState = useMemo((): {
     state: 'live' | 'err' | 'seen' | 'idle';
+    isLive: boolean;
     label: string;
     title: string;
   } => {
@@ -1855,6 +1856,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     if (mtc) {
       return {
         state: mtc.jumpsRecent > 0 ? 'err' : 'live',
+        isLive: true,
         label: `MTC ${mtc.tc}`,
         title: `${mtc.name}${mtc.fpsLabel ? ` · ${mtc.fpsLabel}` : ''} — Click to open Timecode Monitor`,
       };
@@ -1863,6 +1865,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     if (ltc?.running && ltc.tc) {
       return {
         state: ltc.jumpsRecent > 0 ? 'err' : 'live',
+        isLive: true,
         label: `LTC ${ltc.tc}`,
         title: `${ltc.deviceLabel}${ltc.fpsLabel ? ` · ${ltc.fpsLabel}` : ''} — Click to open Timecode Monitor`,
       };
@@ -1871,6 +1874,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     if (artTc) {
       return {
         state: 'live',
+        isLive: true,
         label: `ArtTC ${artTc.tc}`,
         title: `Art-Net TC from ${artTc.src} (${artTc.fps} fps) — Click to open Timecode Monitor`,
       };
@@ -1878,6 +1882,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     if (ltc && ltc.listenSecs > 3) {
       return {
         state: 'err',
+        isLive: false,
         label: ltc.level > 0.01 ? 'LTC Unreadable' : 'LTC No audio',
         title: `${ltc.deviceLabel} — Click to check LTC audio input`,
       };
@@ -1885,12 +1890,14 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
     if (snapshot.timecode.mtc.some((m) => m.seen) || snapshot.artTimecode.length > 0 || ltc) {
       return {
         state: 'seen',
+        isLive: false,
         label: 'TC Stopped',
         title: 'Timecode source configured or seen recently — Click to inspect',
       };
     }
     return {
       state: 'idle',
+      isLive: false,
       label: 'Timecode',
       title: 'Click to monitor Art-Net TC / MTC or configure LTC audio input',
     };
@@ -2242,7 +2249,6 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                       setSideTab('traffic');
                     }}
                   >
-                    <span className="conn-proto-dot" />
                     <span>{p.label}</span>
                     {p.state === 'live' && p.rate > 0 && (
                       <span className="mono conn-proto-rate">{p.rate}/s</span>
@@ -2257,7 +2263,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                   onClick={onOpenTimecode}
                 >
                   <Clock size={12} />
-                  {tcHeaderState.state === 'live' ? (
+                  {tcHeaderState.isLive ? (
                     <LiveTimecodeText
                       source={{ kind: 'primary' }}
                       includePrefix
@@ -2371,9 +2377,6 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
               >
                 {mergedAlerts.length > 0 ? (
                   <>
-                    <span
-                      className={`dot ${showStripSeverity === 'ok' ? 'info' : showStripSeverity}`}
-                    />
                     <span>Alerts</span>
                     <span className="conn-alert-count mono">{mergedAlerts.length}</span>
                   </>
@@ -3110,7 +3113,17 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
 
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
                       <span className={`map-card-status status-${c.statusSeverity}`}>
-                        {c.id.startsWith('arttc:') && c.statusSeverity === 'ok' ? (
+                        {c.liveArtTc ? (
+                          <>
+                            {c.liveArtTc.prefix}
+                            <LiveTimecodeText
+                              source={{ kind: 'arttc', src: c.liveArtTc.src }}
+                              includeFps={c.liveArtTc.includeFps}
+                              fallback={c.liveArtTc.fallbackTc}
+                              className="mono"
+                            />
+                          </>
+                        ) : c.id.startsWith('arttc:') && c.statusSeverity === 'ok' ? (
                           <LiveTimecodeText
                             source={{ kind: 'arttc', src: c.id.slice(6) }}
                             includeFps

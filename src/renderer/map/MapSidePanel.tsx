@@ -19,6 +19,7 @@ import type {
   EngineEvent,
   MonitorSnapshot,
 } from '../../shared/types';
+import { EventLogRow } from '../components/EventLogRow';
 import { LiveTimecodeText } from '../components/LiveTimecodeText';
 import { ltcMeterClipPath } from '../timecode/timecodeManager';
 
@@ -632,12 +633,7 @@ export const MapSidePanel: React.FC<MapSidePanelProps> = React.memo(({
               ) : (
                 <>
                   {filteredEvents.slice(0, 150).map((ev) => (
-                    <li key={ev.id} className={`event-item sev-${ev.severity}`}>
-                      <span className="event-time">
-                        {new Date(ev.timestamp).toLocaleTimeString()}
-                      </span>
-                      <span>{ev.message}</span>
-                    </li>
+                    <EventLogRow key={ev.id} event={ev} />
                   ))}
                   {filteredEvents.length > 150 && (
                     <li className="event-trunc-note">
