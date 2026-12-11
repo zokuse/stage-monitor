@@ -1430,6 +1430,7 @@ describe('signalMapHelpers', () => {
     const allCards = buildMapCards(snap, layout);
     const nodeCard = allCards.find((c) => c.id === '10.0.0.30')!;
     expect(nodeCard.dmxPorts).toEqual([
+      { port: 1, universe: 0, active: true, merging: false, direction: 'in' },
       { port: 2, universe: 1, active: true, merging: false },
       { port: 3, universe: 5, active: true, merging: false },
     ]);
@@ -1564,5 +1565,44 @@ describe('signalMapHelpers', () => {
     const stoppedTcCard = cards.find((c) => c.id === '2.0.0.21')!;
     expect(stoppedTcCard.statusText).toBe('Art-Net TC stopped');
     expect(stoppedTcCard.liveArtTc).toBeUndefined();
+  });
+
+  it('omits console virtual Input ports on Map Cards while preserving DMX Input ports on hardware Art-Net nodes', () => {
+    const baseDev = baseSnapshot().devices[0];
+    const selfConsole = {
+      ...baseDev,
+      ip: '2.0.0.3',
+      isSelf: true,
+      displayName: 'This Computer',
+      artnet: {
+        shortName: 'zks',
+        longName: 'zks MA onPC',
+        nodeReport: '',
+        style: 'console',
+        oem: 0,
+        esta: 0,
+        mac: '00:11:22:33:44:55',
+        lastReply: 2000,
+        ports: [
+          {
+            port: 0,
+            bindIndex: 1,
+            canOutput: false,
+            canInput: true,
+            portType: 0x40,
+            outUniverse: 0,
+            inUniverse: 0,
+            outputActive: false,
+            merging: false,
+            outputSacn: false,
+            inputActive: true,
+          },
+        ],
+      },
+    };
+    const snap = baseSnapshot({ devices: [selfConsole, baseDev] });
+    const cards = buildMapCards(snap);
+    expect(cards.find((c) => c.id === '2.0.0.3')?.dmxPorts).toBeUndefined();
+    expect(cards.find((c) => c.id === '10.0.0.20')?.dmxPorts).toHaveLength(2);
   });
 });

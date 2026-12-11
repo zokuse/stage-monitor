@@ -260,30 +260,70 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
                 isDeviceLinkAlive(dev.ip, snapshot, layout);
               return (
                 <>
-                  <div className="dmx-port-pills" style={{ marginTop: 8 }}>
+                  <div className="drawer-port-list" style={{ marginTop: 8 }}>
                     {dev.artnet.ports.map((p, idx) => {
                       const isInputOnly = !p.canOutput && p.canInput;
                       const isBidir = p.canOutput && p.canInput;
                       const isOff = !p.canOutput && !p.canInput;
                       const pillUniverse = isInputOnly ? p.inUniverse : p.outUniverse;
-                      const pillClass = !artnetLive || isOff
-                        ? ''
+                      const dirKey = isOff
+                        ? 'off'
+                        : isInputOnly
+                          ? 'in'
+                          : isBidir
+                            ? 'bidir'
+                            : 'out';
+                      const dirLabel = isOff
+                        ? 'OFF'
+                        : isInputOnly
+                          ? 'IN'
+                          : isBidir
+                            ? 'I/O'
+                            : 'OUT';
+                      const stateKey = !artnetLive || isOff
+                        ? 'idle'
                         : isInputOnly
                           ? p.inputActive
                             ? 'active'
-                            : ''
+                            : 'idle'
                           : p.outputDropped
                             ? 'drop'
                             : p.merging
                               ? 'merge'
                               : p.outputActive || (isBidir && p.inputActive)
                                 ? 'active'
-                                : '';
+                                : 'idle';
+                      const stateText = isOff
+                        ? 'Off'
+                        : !artnetLive
+                          ? 'Link down'
+                          : isInputOnly
+                            ? p.inputActive
+                              ? 'Input'
+                              : 'Idle'
+                            : p.outputDropped
+                              ? 'Drop!'
+                              : p.merging
+                                ? 'Merge'
+                                : p.outputActive
+                                  ? 'Active'
+                                  : isBidir && p.inputActive
+                                    ? 'Input'
+                                    : 'Idle';
+                      const protoText = isOff
+                        ? 'Disabled'
+                        : isInputOnly
+                          ? 'Art-Net'
+                          : isBidir
+                            ? `${p.outputSacn ? 'sACN' : 'Art-Net'} · In U${p.inUniverse}`
+                            : p.outputSacn
+                              ? 'sACN'
+                              : 'Art-Net';
                       return (
                         <button
                           key={`${p.bindIndex}-${p.port}-${idx}`}
                           type="button"
-                          className={`dmx-pill dmx-pill-btn ${pillClass}`}
+                          className={`drawer-port-row dir-${dirKey} ${stateKey}`}
                           title={
                             isOff
                               ? `Port ${idx + 1} disabled`
@@ -301,21 +341,14 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
                             })
                           }
                         >
-                          {isOff
-                            ? `P${idx + 1} · Off`
-                            : isInputOnly
-                              ? `P${idx + 1} · In U${pillUniverse}${artnetLive && p.inputActive ? ' (Input)' : ''}`
-                              : `P${idx + 1} · Out U${pillUniverse}${isBidir ? `/In U${p.inUniverse}` : ''}${
-                                  artnetLive && p.outputDropped
-                                    ? ' (Drop!)'
-                                    : artnetLive && p.merging
-                                      ? ' (Merge)'
-                                      : artnetLive && p.outputActive
-                                        ? ' (Active)'
-                                        : artnetLive && isBidir && p.inputActive
-                                          ? ' (Input)'
-                                          : ''
-                                }`}
+                          <span className="dpr-port">P{idx + 1}</span>
+                          <span className={`dpr-dir ${dirKey}`}>{dirLabel}</span>
+                          <span className="dpr-uni">
+                            {isOff ? '—' : `U${pillUniverse}`}
+                            <span className="dpr-proto">{protoText}</span>
+                          </span>
+                          <span className={`dpr-state ${stateKey} dir-${dirKey}`}>{stateText}</span>
+                          {!isOff && <span className="dpr-act">DMX</span>}
                         </button>
                       );
                     })}

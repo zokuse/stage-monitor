@@ -127,6 +127,7 @@ export interface DmxPortBadge {
   active: boolean;
   dropped?: boolean;
   merging: boolean;
+  direction?: 'in' | 'bidir';
 }
 
 export interface MapCardLiveArtTc {
@@ -184,17 +185,32 @@ export function buildMapCards(snap: MonitorSnapshot, layout?: ShowLayout): MapCa
     const artTcActive = Boolean(artTc && artTc.age < 3000);
 
     const nodeLive = !snap.adapterOffline && isDeviceLinkAlive(d.ip, snap, layout);
+    const includeInputPorts = d.artnet?.style === 'node' && !d.isSelf;
     const dmxPorts: DmxPortBadge[] | undefined = d.artnet
       ? d.artnet.ports
           .map((p, idx) => ({ p, portNum: idx + 1 }))
-          .filter(({ p }) => p.canOutput)
-          .map(({ p, portNum }) => ({
-            port: portNum,
-            universe: p.outUniverse,
-            active: nodeLive && p.outputActive,
-            ...(nodeLive && p.outputDropped ? { dropped: true } : {}),
-            merging: nodeLive && p.merging,
-          }))
+          .filter(({ p }) => p.canOutput || (includeInputPorts && p.canInput))
+          .map(({ p, portNum }) => {
+            const isInputOnly = !p.canOutput && p.canInput;
+            const isBidir = p.canOutput && p.canInput;
+            if (isInputOnly) {
+              return {
+                port: portNum,
+                universe: p.inUniverse,
+                active: nodeLive && p.inputActive,
+                merging: false,
+                direction: 'in' as const,
+              };
+            }
+            return {
+              port: portNum,
+              universe: p.outUniverse,
+              active: nodeLive && (p.outputActive || (isBidir && p.inputActive)),
+              ...(nodeLive && p.outputDropped ? { dropped: true } : {}),
+              merging: nodeLive && p.merging,
+              ...(isBidir ? { direction: 'bidir' as const } : {}),
+            };
+          })
       : undefined;
 
     if (!d.isSelf && !d.onAnyAdapterSubnet) {
@@ -401,7 +417,7 @@ export function cardDimensions(
   const itemSize = layout.cards[cardId]?.size || 1;
   const factor = globalScale * itemSize;
   const portCount = typeof dmxPorts === 'number' ? dmxPorts : dmxPorts ? 4 : 0;
-  const dmxExtraH = portCount > 4 ? 42 : portCount > 0 ? 22 : 0;
+  const dmxExtraH = portCount > 4 ? 52 : portCount > 0 ? 26 : 0;
   const baseH = CARD_H + dmxExtraH;
   return {
     w: Math.round(CARD_W * factor),

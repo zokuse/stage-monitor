@@ -335,24 +335,77 @@ export function renderSignalMapPng({ showName, snapshot, layout, cards }: Export
 
     if (c.dmxPorts && c.dmxPorts.length > 0) {
       const innerW = dim.w - 24;
-      const gap = 4;
-      const cellW = Math.floor((innerW - gap * 3) / 4);
-      ctx.font = '600 9px Consolas, monospace';
+      const trayX = pos.x + 12;
+      const trayY = pos.y + 80;
+      const cols = 4;
+      const rows = c.dmxPorts.length > 4 ? 2 : 1;
+      const cellW = innerW / cols;
+      const cellH = 26;
+      roundRectPath(ctx, trayX, trayY, innerW, rows * cellH, 6);
+      ctx.fillStyle = '#0b0f17';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
       c.dmxPorts.slice(0, 8).forEach((p, idx) => {
         const col = idx % 4;
         const row = Math.floor(idx / 4);
-        const px = pos.x + 12 + col * (cellW + gap);
-        const py = pos.y + 82 + row * 20;
-        const tag = `P${p.port}·U${p.universe}`;
-        roundRectPath(ctx, px, py, cellW, 16, 4);
-        ctx.fillStyle = p.dropped ? '#3b151e' : p.active ? '#11291c' : '#1b2230';
-        ctx.fill();
-        ctx.strokeStyle = p.dropped ? '#ef4444' : p.active ? '#22c55e' : '#334155';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.fillStyle = p.dropped ? '#fecaca' : p.active ? '#86efac' : '#94a3b8';
-        ctx.fillText(tag, px + 5, py + 11);
+        const cx = trayX + col * cellW;
+        const cy = trayY + row * cellH;
+        const isIn = p.direction === 'in';
+        if (p.dropped) {
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.14)';
+          ctx.fillRect(cx + 0.5, cy + 0.5, cellW - 1, cellH - 1);
+        } else if (p.merging) {
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.10)';
+          ctx.fillRect(cx + 0.5, cy + 0.5, cellW - 1, cellH - 1);
+        } else if (isIn) {
+          ctx.fillStyle = p.active ? 'rgba(56, 189, 248, 0.09)' : 'rgba(56, 189, 248, 0.04)';
+          ctx.fillRect(cx + 0.5, cy + 0.5, cellW - 1, cellH - 1);
+        }
+
+        if (col > 0) {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+          ctx.fillRect(cx, cy + 1, 1, cellH - 2);
+        }
+        if (row > 0) {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+          ctx.fillRect(cx + 1, cy, cellW - 2, 1);
+        }
+
+        ctx.textAlign = 'center';
+        ctx.font = '600 8px Consolas, monospace';
+        ctx.fillStyle = p.dropped ? '#f87171' : p.merging ? '#d97706' : '#5b6b84';
+        const topLabel = isIn ? `P${p.port} IN` : `P${p.port}`;
+        ctx.fillText(topLabel, cx + cellW / 2, cy + 9);
+
+        ctx.font = '700 10px Consolas, monospace';
+        ctx.fillStyle = p.dropped
+          ? '#fecaca'
+          : p.merging
+            ? '#fde68a'
+            : isIn
+              ? p.active
+                ? '#bae6fd'
+                : '#64748b'
+              : p.active
+                ? '#e2e8f0'
+                : '#64748b';
+        ctx.fillText(`U${p.universe}`, cx + cellW / 2, cy + 19);
+
+        ctx.fillStyle = p.dropped
+          ? '#ef4444'
+          : p.merging
+            ? '#f59e0b'
+            : !p.active
+              ? 'rgba(148, 163, 184, 0.18)'
+              : isIn
+                ? '#38bdf8'
+                : '#22c55e';
+        ctx.fillRect(cx + cellW / 2 - 8, cy + cellH - 4, 16, 2);
       });
+      ctx.textAlign = 'left';
     }
   }
 

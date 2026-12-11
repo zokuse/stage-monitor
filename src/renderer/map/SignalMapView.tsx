@@ -3155,37 +3155,65 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
                       )}
                     </div>
 
-                    {c.dmxPorts && c.dmxPorts.length > 0 && (
-                      <div className="dmx-port-pills">
-                        {c.dmxPorts.slice(0, 8).map((p) => (
-                          <span
-                            key={p.port}
-                            className={`dmx-pill ${
-                              p.dropped ? 'drop' : p.merging ? 'merge' : p.active ? 'active' : ''
-                            }`}
-                            title={`Port ${p.port}: Universe ${p.universe}${
-                              p.dropped
-                                ? ' (DMX output dropped)'
-                                : p.merging
-                                  ? ' (Merging)'
-                                  : p.active
-                                    ? ' (Active)'
-                                    : ' (Idle)'
-                            }`}
-                          >
-                            P{p.port}·U{p.universe}
-                          </span>
-                        ))}
-                        {c.dmxPorts.length > 8 && (
-                          <span
-                            className="dmx-pill"
-                            title={`${c.dmxPorts.length - 8} more ports (click card)`}
-                          >
-                            +{c.dmxPorts.length - 8}
-                          </span>
-                        )}
-                      </div>
-                    )}
+                    {c.dmxPorts && c.dmxPorts.length > 0 && (() => {
+                      const hasOverflow = c.dmxPorts.length > 8;
+                      const visiblePorts = hasOverflow ? c.dmxPorts.slice(0, 7) : c.dmxPorts;
+                      return (
+                        <div className="port-tray">
+                          {visiblePorts.map((p) => {
+                            const dirClass = p.direction === 'in' ? 'dir-in' : 'dir-out';
+                            const stateClass = p.dropped
+                              ? 'drop'
+                              : p.merging
+                                ? 'merge'
+                                : p.active
+                                  ? 'active'
+                                  : 'idle';
+                            const titleDir =
+                              p.direction === 'in'
+                                ? ' (DMX Input)'
+                                : p.direction === 'bidir'
+                                  ? ' (Bidirectional)'
+                                  : '';
+                            const titleState = p.dropped
+                              ? ' (DMX output dropped)'
+                              : p.merging
+                                ? ' (Merging)'
+                                : p.active
+                                  ? p.direction === 'in'
+                                    ? ' (Input active)'
+                                    : ' (Active)'
+                                  : ' (Idle)';
+                            return (
+                              <div
+                                key={p.port}
+                                className={`port-tray-cell ${dirClass} ${stateClass}`}
+                                title={`Port ${p.port}${titleDir}: Universe ${p.universe}${titleState}`}
+                              >
+                                <div className="p-top">
+                                  <span className="p-num">P{p.port}</span>
+                                  {p.direction === 'in' && <span className="p-dir-in">IN</span>}
+                                </div>
+                                <span className="p-uni">U{p.universe}</span>
+                                <span className="p-bar" />
+                              </div>
+                            );
+                          })}
+                          {hasOverflow && (
+                            <div
+                              className="port-tray-cell idle"
+                              title={`${c.dmxPorts.length - 7} more ports (click card)`}
+                            >
+                              <div className="p-top">
+                                <span className="p-num">MORE</span>
+                              </div>
+                              <span className="p-uni">+{c.dmxPorts.length - 7}</span>
+                              <span className="p-bar" />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {(editing || cableMode) && (
                       <>

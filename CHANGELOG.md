@@ -1,6 +1,20 @@
 # Changelog
 
-All notable changes to **StageMonitor** from `v1.0.1` to `v1.0.9` are documented in this file.
+All notable changes to **StageMonitor** from `v1.0.1` to `v1.0.10` are documented in this file.
+
+---
+
+## [v1.0.10]
+
+Refines the UI across Art-Net node port telemetry, Signal Map cards, `ScanningView`, `TopBar`, and Event Logs, and unifies 60fps `LiveTimecodeText` rendering across every live timecode surface.
+
+### UI & UX
+- **Recessed Patchbay Port Tray (`.port-tray`)**: Replaced the flat green DMX pill blocks on Signal Map device cards with a matte 4×2 recessed hardware matrix showing physical port (`P1–P8`), universe (`U0–U7`), slim status LED bars (`OUT` green, `IN` cyan, `Merge` amber, `Drop` red), and `+N` overflow protection; hardware Art-Net nodes now also surface **DMX Input** ports directly on the card while keeping console/host virtual slots filtered.
+- **Device Drawer Recessed Port Rows**: Upgraded the Art-Net Node port grid in `DeviceDrawer` to full-width port rows (`P#`, `OUT`/`IN`/`I/O`/`OFF` direction badge, universe & protocol, live state, and clickable `DMX` inspector trigger) without cramped text truncation, synced with PNG map exports.
+- **Scanning Console, Event Log & Decluttering**: Redesigned `ScanningView` into a clean matte Diagnostic Console panel (`01–04` numbered step tray, solid 3px progress track, zero shimmer/dots), unified Event Logs via shared `EventLogRow` with severity tint + Lucide status icons and neutral timestamps, and removed redundant header/protocol dots and thick side borders across `TopBar`, `SignalMapView`, and `ResultsView`.
+
+### Fixes & Consistency
+- **60fps Live Timecode Parity**: Wired real device Signal Map cards (including `This Computer` and multi-protocol Art-Net/sACN/OSC/Dante senders), warning-state Signal Map headers, and `ResultsView` *Who Is Sending What* rows (`Art-Net TC`, `MTC`, `LTC`) to the `timecodeManager` `LiveTimecodeText` pipeline so all timecode readouts tick in frame-accurate sync.
 
 ---
 
