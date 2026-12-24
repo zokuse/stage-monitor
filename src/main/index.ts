@@ -12,6 +12,9 @@ import {
 import fs from 'fs';
 import path from 'path';
 import type {
+  ArtNetDmxTestConfig,
+  ArtNetIpConfigPatch,
+  ArtNetNodeConfigPatch,
   CheckOptions,
   DiagnosticSeverity,
   DmxSubscription,
@@ -613,6 +616,171 @@ function bootstrapMain(): void {
   ipcMain.handle('dmx:unsubscribe', () => {
     monitor.unsubscribeDmx();
     return true;
+  });
+
+  ipcMain.handle('artnet:pollNode', (_event, rawIp: string) => {
+    const ip = String(rawIp || '').trim();
+    if (!isValidIpv4(ip) || !isUsablePeerIpv4(ip)) return { ok: false };
+    return monitor.pollArtNetNode(ip);
+  });
+
+  ipcMain.handle(
+    'artnet:setLed',
+    (_event, rawIp: string, mode: 'normal' | 'locate' | 'mute', bindIndex?: number) => {
+      const ip = String(rawIp || '').trim();
+      if (!isValidIpv4(ip) || !isUsablePeerIpv4(ip)) return false;
+      const cleanMode = mode === 'locate' || mode === 'mute' ? mode : 'normal';
+      const bi =
+        typeof bindIndex === 'number' && Number.isInteger(bindIndex) && bindIndex >= 1 && bindIndex <= 255
+          ? bindIndex
+          : undefined;
+      return monitor.setArtNetNodeLed(ip, cleanMode, bi);
+    },
+  );
+
+  ipcMain.handle('artnet:configureNode', (_event, rawPatch: ArtNetNodeConfigPatch) => {
+    if (!rawPatch || typeof rawPatch !== 'object') {
+      return { ok: false, verified: false, warnings: [], error: 'Invalid configuration payload.' };
+    }
+    const ip = String(rawPatch.ip || '').trim();
+    if (!isValidIpv4(ip) || !isUsablePeerIpv4(ip)) {
+      return { ok: false, verified: false, warnings: [], error: 'Invalid target node IP address.' };
+    }
+    const patch: ArtNetNodeConfigPatch = {
+      ip,
+      ...(typeof rawPatch.shortName === 'string'
+        ? { shortName: rawPatch.shortName.slice(0, 17) }
+        : {}),
+      ...(typeof rawPatch.longName === 'string'
+        ? { longName: rawPatch.longName.slice(0, 63) }
+        : {}),
+      ...(typeof rawPatch.netSwitch === 'number' &&
+      Number.isInteger(rawPatch.netSwitch) &&
+      rawPatch.netSwitch >= 0 &&
+      rawPatch.netSwitch <= 127
+        ? { netSwitch: rawPatch.netSwitch }
+        : {}),
+      ...(typeof rawPatch.subSwitch === 'number' &&
+      Number.isInteger(rawPatch.subSwitch) &&
+      rawPatch.subSwitch >= 0 &&
+      rawPatch.subSwitch <= 15
+        ? { subSwitch: rawPatch.subSwitch }
+        : {}),
+      ports: Array.isArray(rawPatch.ports)
+        ? rawPatch.ports
+            .filter(
+              (p) =>
+                p &&
+                typeof p === 'object' &&
+                Number.isInteger(p.port) &&
+                p.port >= 0 &&
+                p.port <= 3 &&
+                Number.isInteger(p.bindIndex) &&
+                p.bindIndex >= 0 &&
+                p.bindIndex <= 255,
+            )
+            .slice(0, 32)
+            .map((p) => ({
+              bindIndex: p.bindIndex || 1,
+              port: p.port,
+              ...(p.direction === 'out' || p.direction === 'in' ? { direction: p.direction } : {}),
+              ...(typeof p.universeLow === 'number' &&
+              Number.isInteger(p.universeLow) &&
+              p.universeLow >= 0 &&
+              p.universeLow <= 15
+                ? { universeLow: p.universeLow }
+                : {}),
+              ...(p.protocol === 'artnet' || p.protocol === 'sacn' ? { protocol: p.protocol } : {}),
+              ...(p.merge === 'htp' || p.merge === 'ltp' ? { merge: p.merge } : {}),
+              ...(typeof p.rdmEnabled === 'boolean' ? { rdmEnabled: p.rdmEnabled } : {}),
+            }))
+        : [],
+    };
+    return monitor.configureArtNetNode(patch);
+  });
+
+  ipcMain.handle('artnet:configureIp', (_event, rawPatch: ArtNetIpConfigPatch) => {
+    if (!rawPatch || typeof rawPatch !== 'object') {
+      return { ok: false, verified: false, warnings: [], error: 'Invalid IP configuration payload.' };
+    }
+    const targetIp = String(rawPatch.targetIp || '').trim();
+    if (!isValidIpv4(targetIp) || !isUsablePeerIpv4(targetIp)) {
+      return { ok: false, verified: false, warnings: [], error: 'Invalid target node IP address.' };
+    }
+    const dhcp = Boolean(rawPatch.dhcp);
+    const ip = typeof rawPatch.ip === 'string' ? rawPatch.ip.trim() : undefined;
+    const mask = typeof rawPatch.mask === 'string' ? rawPatch.mask.trim() : undefined;
+    const gateway = typeof rawPatch.gateway === 'string' ? rawPatch.gateway.trim() : undefined;
+    if (!dhcp && (!ip || !isValidIpv4(ip))) {
+      return { ok: false, verified: false, warnings: [], error: 'Valid static IPv4 address is required.' };
+    }
+    if (mask && !isValidIpv4(mask)) {
+      return { ok: false, verified: false, warnings: [], error: 'Invalid subnet mask.' };
+    }
+    if (gateway && !isValidIpv4(gateway)) {
+      return { ok: false, verified: false, warnings: [], error: 'Invalid gateway IPv4 address.' };
+    }
+    return monitor.configureArtNetNodeIp({ targetIp, dhcp, ip, mask, gateway });
+  });
+
+  ipcMain.handle('artnet:scanRdm', (_event, rawIp: string) => {
+    const ip = String(rawIp || '').trim();
+    if (!isValidIpv4(ip) || !isUsablePeerIpv4(ip)) return false;
+    return monitor.scanArtNetRdm(ip);
+  });
+
+  ipcMain.handle(
+    'artnet:identifyRdm',
+    (
+      _event,
+      rawIp: string,
+      bindIndex: number,
+      port: number,
+      universe: number,
+      rawUid: string,
+      identify: boolean,
+    ) => {
+      const ip = String(rawIp || '').trim();
+      const uid = String(rawUid || '').trim();
+      if (!isValidIpv4(ip) || !isUsablePeerIpv4(ip)) return false;
+      if (!/^[0-9a-f]{4}:[0-9a-f]{8}$/i.test(uid)) return false;
+      if (!Number.isInteger(universe) || universe < 0 || universe > 32767) return false;
+      return monitor.identifyRdmDevice(
+        ip,
+        Number.isInteger(bindIndex) ? bindIndex : 1,
+        Number.isInteger(port) ? port : 1,
+        universe,
+        uid,
+        Boolean(identify),
+      );
+    },
+  );
+
+  ipcMain.handle('artnet:startDmxTest', (_event, rawCfg: ArtNetDmxTestConfig) => {
+    if (!rawCfg || typeof rawCfg !== 'object') return false;
+    const ip = String(rawCfg.ip || '').trim();
+    if (!isValidIpv4(ip) || !isUsablePeerIpv4(ip)) return false;
+    const universe = Number(rawCfg.universe);
+    if (!Number.isInteger(universe) || universe < 0 || universe > 32767) return false;
+    const mode =
+      rawCfg.mode === 'chase' || rawCfg.mode === 'sine' ? rawCfg.mode : 'manual';
+    const startChannel = Math.max(1, Math.min(512, Math.round(Number(rawCfg.startChannel) || 1)));
+    const channelCount = Math.max(1, Math.min(512, Math.round(Number(rawCfg.channelCount) || 1)));
+    const level = Math.max(0, Math.min(255, Math.round(Number(rawCfg.level) || 0)));
+    const speedHz = Math.max(0.5, Math.min(10, Number(rawCfg.speedHz) || 2));
+    return monitor.startArtNetDmxTest({
+      ip,
+      universe,
+      mode,
+      startChannel,
+      channelCount,
+      level,
+      speedHz,
+    });
+  });
+
+  ipcMain.handle('artnet:stopDmxTest', (_event, sendBlackout?: boolean) => {
+    return monitor.stopArtNetDmxTest(sendBlackout !== false);
   });
 
   ipcMain.handle('log:append', (_event, severity: DiagnosticSeverity, message: string) => {

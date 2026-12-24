@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Clock, ExternalLink, Pencil, Pin, PinOff, RotateCcw, Trash2, X } from 'lucide-react';
+import { Clock, ExternalLink, Pencil, Pin, PinOff, RotateCcw, Sliders, Trash2, X } from 'lucide-react';
 import type { DmxSubscription, MonitorSnapshot, ShowLayout } from '../../shared/types';
 import { isDeviceLinkAlive, resolveDeptColors, type MapCardModel } from './signalMapHelpers';
 import { DeviceIcon } from './DeviceIcons';
@@ -19,6 +19,7 @@ interface DeviceDrawerProps {
   onRemovePlannedDevice: (ip: string) => void;
   onInspectDmx?: (sub: DmxSubscription) => void;
   onOpenTimecode?: () => void;
+  onConfigureNode?: (ip: string) => void;
 }
 
 export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
@@ -34,6 +35,7 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
   onRemovePlannedDevice,
   onInspectDmx,
   onOpenTimecode,
+  onConfigureNode,
 }) => {
   if (!card) return null;
 
@@ -240,7 +242,22 @@ export const DeviceDrawer: React.FC<DeviceDrawerProps> = React.memo(({
 
         {dev?.artnet && (
           <div className="drawer-section">
-            <div className="hw-title">Art-Net Node</div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+              <div className="hw-title" style={{ marginBottom: 0 }}>Art-Net Node</div>
+              {!dev.isSelf && onConfigureNode && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ padding: '3px 8px', fontSize: 11 }}
+                  onClick={() => onConfigureNode(dev.ip)}
+                  title="Configure Art-Net node ports, direction, universes, RDM, LED, IP & DMX test (Beta — pending live node verification)"
+                >
+                  <Sliders size={11} />
+                  Configure Node
+                  <span className="cfg-beta-badge mono">BETA</span>
+                </button>
+              )}
+            </div>
             <div className="drawer-kv">
               <span>Short / Long</span>
               <span>{dev.artnet.shortName || '—'} / {dev.artnet.longName || '—'}</span>

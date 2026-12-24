@@ -1,5 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  ArtNetDmxTestConfig,
+  ArtNetIpConfigPatch,
+  ArtNetNodeConfigPatch,
   ArtTimecodeInfo,
   CheckOptions,
   CheckProgress,
@@ -65,6 +68,25 @@ const api: StageMonitorApi = {
       ipcRenderer.removeListener('dmx:frame', handler);
     };
   },
+  artnetConfigureNode: (patch: ArtNetNodeConfigPatch) =>
+    ipcRenderer.invoke('artnet:configureNode', patch),
+  artnetConfigureIp: (patch: ArtNetIpConfigPatch) => ipcRenderer.invoke('artnet:configureIp', patch),
+  artnetSetLed: (ip: string, mode: 'normal' | 'locate' | 'mute', bindIndex?: number) =>
+    ipcRenderer.invoke('artnet:setLed', ip, mode, bindIndex),
+  artnetPollNode: (ip: string) => ipcRenderer.invoke('artnet:pollNode', ip),
+  artnetScanRdm: (ip: string) => ipcRenderer.invoke('artnet:scanRdm', ip),
+  artnetIdentifyRdm: (
+    ip: string,
+    bindIndex: number,
+    port: number,
+    universe: number,
+    uid: string,
+    identify: boolean,
+  ) => ipcRenderer.invoke('artnet:identifyRdm', ip, bindIndex, port, universe, uid, identify),
+  artnetStartDmxTest: (cfg: ArtNetDmxTestConfig) =>
+    ipcRenderer.invoke('artnet:startDmxTest', cfg),
+  artnetStopDmxTest: (sendBlackout?: boolean) =>
+    ipcRenderer.invoke('artnet:stopDmxTest', sendBlackout),
   exportReport: (format: ReportFormat) => ipcRenderer.invoke('report:export', format),
   shows: {
     list: () => ipcRenderer.invoke('shows:list'),

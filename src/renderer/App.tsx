@@ -18,6 +18,7 @@ import type {
   UpdateState,
 } from '../shared/types';
 import { TopBar, type ViewTab } from './components/TopBar';
+import { ConfigureNodeModal } from './components/ConfigureNodeModal';
 import { DmxViewerModal } from './components/DmxViewerModal';
 import { TimecodeModal } from './components/TimecodeModal';
 import { SetupView } from './views/SetupView';
@@ -275,6 +276,7 @@ export const App: React.FC = () => {
   latestSnapshotRef.current = snapshot;
   const [dmxTarget, setDmxTarget] = useState<DmxSubscription | null>(null);
   const [tcModalOpen, setTcModalOpen] = useState(false);
+  const [configureNodeIp, setConfigureNodeIp] = useState<string | null>(null);
 
   // Timecode
   const [timecode, setTimecode] = useState<TimecodeSnapshot>(() => timecodeManager.getSnapshot());
@@ -516,7 +518,14 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || !snapshot?.showMode || tcModalOpen || dmxTarget) {
+      if (
+        e.key !== 'Escape' ||
+        e.defaultPrevented ||
+        !snapshot?.showMode ||
+        tcModalOpen ||
+        dmxTarget ||
+        configureNodeIp
+      ) {
         return;
       }
       const targetEl = e.target as HTMLElement | null;
@@ -530,7 +539,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [dmxTarget, snapshot?.showMode, tcModalOpen]);
+  }, [configureNodeIp, dmxTarget, snapshot?.showMode, tcModalOpen]);
 
   useEffect(() => {
     if (!snapshot?.running) {
@@ -1167,6 +1176,7 @@ export const App: React.FC = () => {
           onOpenWebUi={handleOpenWebUi}
           onInspectDmx={setDmxTarget}
           onOpenTimecode={() => setTcModalOpen(true)}
+          onConfigureNode={setConfigureNodeIp}
           onCopyLog={handleCopyLog}
           onExportLog={(fmt, evs) => void handleExportLog(fmt, evs)}
           onClearLog={handleClearLog}
@@ -1331,6 +1341,15 @@ export const App: React.FC = () => {
           onRefreshMidi={() => void handleRefreshMidi()}
           onResetJumps={handleResetTimecodeJumps}
           onClose={() => setTcModalOpen(false)}
+        />
+      )}
+
+      {snapshot && (
+        <ConfigureNodeModal
+          nodeIp={configureNodeIp}
+          snapshot={snapshot}
+          onChangeNodeIp={setConfigureNodeIp}
+          onClose={() => setConfigureNodeIp(null)}
         />
       )}
 

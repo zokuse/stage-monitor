@@ -50,9 +50,69 @@ export interface ArtNetPortInfo {
   outputActive: boolean;
   outputDropped?: boolean;
   merging: boolean;
+  mergeLtp?: boolean;
   outputSacn: boolean;
   inputActive: boolean;
   inputDisabled?: boolean;
+  rdmDisabled?: boolean;
+}
+
+export interface RdmFixture {
+  uid: string;
+  bindIndex: number;
+  port: number; // 1-based physical port within device or relative port
+  universe: number;
+  manufacturer?: string;
+  model?: string;
+  dmxAddress?: number;
+  footprint?: number;
+  identifying?: boolean;
+  lastSeen: number;
+}
+
+export interface ArtNetPortPatch {
+  bindIndex: number;
+  port: number; // 0..3 within bindIndex
+  direction?: 'out' | 'in';
+  universeLow?: number; // 0..15
+  protocol?: 'artnet' | 'sacn';
+  merge?: 'htp' | 'ltp';
+  rdmEnabled?: boolean;
+}
+
+export interface ArtNetNodeConfigPatch {
+  ip: string;
+  shortName?: string;
+  longName?: string;
+  netSwitch?: number;
+  subSwitch?: number;
+  ports?: ArtNetPortPatch[];
+}
+
+export interface ArtNetIpConfigPatch {
+  targetIp: string;
+  dhcp: boolean;
+  ip?: string;
+  mask?: string;
+  gateway?: string;
+}
+
+export interface ArtNetNodeApplyResult {
+  ok: boolean;
+  verified: boolean;
+  warnings: string[];
+  error?: string;
+  updatedIp?: string;
+}
+
+export interface ArtNetDmxTestConfig {
+  ip: string;
+  universe: number;
+  mode: 'manual' | 'chase' | 'sine';
+  startChannel: number; // 1..512
+  channelCount: number; // 1..512
+  level: number; // 0..255
+  speedHz: number; // 0.5..10
 }
 
 export interface ArtNetDeviceInfo {
@@ -65,6 +125,15 @@ export interface ArtNetDeviceInfo {
   mac: string | null;
   ports: ArtNetPortInfo[];
   lastReply: number;
+  netSwitch?: number;
+  subSwitch?: number;
+  indicatorState?: 'unknown' | 'locate' | 'mute' | 'normal';
+  rdmCapable?: boolean;
+  supportsSacn?: boolean;
+  supportsDhcp?: boolean;
+  supports15Bit?: boolean;
+  supportsWebUi?: boolean;
+  supportsIpProg?: boolean;
 }
 
 export interface DanteDeviceInfo {
@@ -144,6 +213,7 @@ export interface DiscoveredDevice {
   snmpDescr?: string | null;
   snmpCommunity?: string | null;
   snmpBad?: { at: number; msg: string } | null;
+  rdmFixtures?: RdmFixture[];
 
   // Classification
   department: Department;
@@ -713,6 +783,25 @@ export interface StageMonitorApi {
   subscribeDmx: (sub: DmxSubscription) => Promise<boolean>;
   unsubscribeDmx: () => Promise<boolean>;
   onDmxFrame: (cb: (frame: DmxFrame) => void) => () => void;
+  artnetConfigureNode: (patch: ArtNetNodeConfigPatch) => Promise<ArtNetNodeApplyResult>;
+  artnetConfigureIp: (patch: ArtNetIpConfigPatch) => Promise<ArtNetNodeApplyResult>;
+  artnetSetLed: (
+    ip: string,
+    mode: 'normal' | 'locate' | 'mute',
+    bindIndex?: number,
+  ) => Promise<boolean>;
+  artnetPollNode: (ip: string) => Promise<{ ok: boolean; rttMs?: number; ipProgReplied?: boolean }>;
+  artnetScanRdm: (ip: string) => Promise<boolean>;
+  artnetIdentifyRdm: (
+    ip: string,
+    bindIndex: number,
+    port: number,
+    universe: number,
+    uid: string,
+    identify: boolean,
+  ) => Promise<boolean>;
+  artnetStartDmxTest: (cfg: ArtNetDmxTestConfig) => Promise<boolean>;
+  artnetStopDmxTest: (sendBlackout?: boolean) => Promise<boolean>;
   exportReport: (format: ReportFormat) => Promise<ExportResult>;
   shows: {
     list: () => Promise<ShowListResponse>;

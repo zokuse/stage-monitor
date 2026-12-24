@@ -3,6 +3,7 @@ import { classifyDevice } from '../src/main/engine/classifier';
 import { NetworkMonitor } from '../src/main/engine/monitor';
 import { parseArpOutput } from '../src/main/engine/netinfo';
 import type { NetworkInterfaceInfo } from '../src/shared/types';
+import { buildArtRdmPacket } from '../src/main/engine/protocols';
 
 function makeSelfIface(): NetworkInterfaceInfo {
   return {
@@ -625,5 +626,145 @@ describe('NetworkMonitor Batch A stability & false-positive fixes', () => {
     m.onArtNetPacket(repatched, { address: '2.0.0.10', port: 6454 });
     expect(nDev.artnetPortWatch!['1:0'].universe).toBe(9);
     expect(nDev.artnetPortWatch!['1:0'].dropped).toBe(false);
+  });
+
+  it('tracks ArtTodData/ArtRdm fixtures and verifies Art-Net node config apply-after-write', async () => {
+    const mon = new NetworkMonitor();
+    const iface = makeSelfIface();
+    const sentPayloads: Buffer[] = [];
+    const m = mon as unknown as {
+      running: boolean;
+      iface: NetworkInterfaceInfo;
+      localIps: Set<string>;
+      listening: Record<string, boolean>;
+      artSock: { send: (buf: Buffer, port: number, ip: string, cb?: () => void) => void } | null;
+      ensureSelfDevice: (i: NetworkInterfaceInfo) => void;
+      onArtNetPacket: (msg: Buffer, rinfo: { address: string; port: number }) => void;
+    };
+    m.running = true;
+    m.iface = iface;
+    m.localIps = new Set(['2.0.0.3']);
+    m.listening = { artnet: true };
+    m.ensureSelfDevice(iface);
+
+    const nodeReply = Buffer.alloc(239);
+    Buffer.from('Art-Net\0', 'ascii').copy(nodeReply, 0);
+    nodeReply.writeUInt16LE(0x2100, 8);
+    nodeReply[10] = 2;
+    nodeReply[11] = 0;
+    nodeReply[12] = 0;
+    nodeReply[13] = 10;
+    nodeReply[23] = 0x02; // RDM capable
+    Buffer.from('CR061R-D\0', 'ascii').copy(nodeReply, 26);
+    nodeReply[173] = 2;
+    nodeReply[174] = 0x80;
+    nodeReply[175] = 0x80;
+    nodeReply[182] = 0x80;
+    nodeReply[183] = 0x80;
+    nodeReply[190] = 0;
+    nodeReply[191] = 1;
+    nodeReply[200] = 0;
+    nodeReply[211] = 1;
+    nodeReply[212] = 0x08; // 15-bit, no sACN
+    m.onArtNetPacket(nodeReply, { address: '2.0.0.10', port: 6454 });
+
+    // Simulate incoming ArtTodData + ArtRdm DEVICE_INFO + MODEL_DESC
+    const todData = Buffer.alloc(28 + 6);
+    Buffer.from('Art-Net\0', 'ascii').copy(todData, 0);
+    todData.writeUInt16LE(0x8100, 8);
+    todData[13] = 1;
+    todData[20] = 1;
+    todData[23] = 0;
+    todData[27] = 1;
+    Buffer.from([0x4d, 0x41, 0x01, 0x02, 0x03, 0x04]).copy(todData, 28);
+    m.onArtNetPacket(todData, { address: '2.0.0.10', port: 6454 });
+
+    const devInfoPd = Buffer.alloc(19);
+    devInfoPd.writeUInt16BE(16, 10); // footprint
+    devInfoPd.writeUInt16BE(33, 14); // DMX start address
+    const rdmInfo = buildArtRdmPacket({
+      net: 0,
+      address: 0,
+      destUid: '7a70:00000001',
+      srcUid: '4d41:01020304',
+      commandClass: 0x21, // GET_RESPONSE
+      pid: 0x0060,
+      paramData: devInfoPd,
+    })!;
+    m.onArtNetPacket(rdmInfo, { address: '2.0.0.10', port: 6454 });
+
+    const devModel = buildArtRdmPacket({
+      net: 0,
+      address: 0,
+      destUid: '7a70:00000001',
+      srcUid: '4d41:01020304',
+      commandClass: 0x21,
+      pid: 0x0080,
+      paramData: Buffer.from('Beam 230 7R\0', 'ascii'),
+    })!;
+    m.onArtNetPacket(devModel, { address: '2.0.0.10', port: 6454 });
+
+    const nodeSnap = mon.snapshot().devices.find((d) => d.ip === '2.0.0.10')!;
+    expect(nodeSnap.rdmFixtures).toHaveLength(1);
+    expect(nodeSnap.rdmFixtures![0]).toMatchObject({
+      uid: '4d41:01020304',
+      port: 1,
+      dmxAddress: 33,
+      footprint: 16,
+      model: 'Beam 230 7R',
+    });
+
+    // Mock socket: respond to final ArtPoll with updated universe & RDM disabled, but reject IN direction on P2
+    m.artSock = {
+      send: (buf, _port, _ip, cb) => {
+        sentPayloads.push(Buffer.from(buf));
+        if (buf.readUInt16LE(8) === 0x2000) {
+          const updated = Buffer.from(nodeReply);
+          updated[190] = 5; // P1 updated to U5
+          updated[213] = 0x80; // P1 RDM disabled
+          // P2 kept as OUT (0x80) even though IN was requested -> verify warning!
+          setImmediate(() => m.onArtNetPacket(updated, { address: '2.0.0.10', port: 6454 }));
+        }
+        cb?.();
+      },
+    };
+
+    const res = await mon.configureArtNetNode({
+      ip: '2.0.0.10',
+      ports: [
+        { bindIndex: 1, port: 0, universeLow: 5, rdmEnabled: false },
+        { bindIndex: 1, port: 1, direction: 'in', universeLow: 6 },
+      ],
+    });
+    expect(res.ok).toBe(true);
+    expect(res.verified).toBe(false);
+    expect(res.warnings.some((w) => w.includes('P2 stayed OUT'))).toBe(true);
+    expect(sentPayloads.some((b) => b.readUInt16LE(8) === 0x6000 && b[106] === 0xd0)).toBe(true); // AcRdmDisable0
+
+    // DMX Test signal generator sends ArtDmx frames on target universe and sends a 0-level blackout frame on stop
+    sentPayloads.length = 0;
+    const started = mon.startArtNetDmxTest({
+      ip: '2.0.0.10',
+      universe: 5,
+      mode: 'manual',
+      startChannel: 1,
+      channelCount: 4,
+      level: 200,
+      speedHz: 2,
+    });
+    expect(started).toBe(true);
+    expect(sentPayloads.length).toBeGreaterThanOrEqual(1);
+    const firstFrame = sentPayloads[0];
+    expect(firstFrame.readUInt16LE(8)).toBe(0x5000);
+    expect(firstFrame[14]).toBe(5);
+    expect(firstFrame[18]).toBe(200);
+    expect(firstFrame[21]).toBe(200);
+    expect(firstFrame[22]).toBe(0);
+
+    mon.stopArtNetDmxTest(true);
+    const blackoutFrame = sentPayloads[sentPayloads.length - 1];
+    expect(blackoutFrame.readUInt16LE(8)).toBe(0x5000);
+    expect(blackoutFrame[18]).toBe(0);
+    expect(blackoutFrame[21]).toBe(0);
   });
 });

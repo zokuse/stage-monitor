@@ -1,6 +1,18 @@
 # Changelog
 
-All notable changes to **StageMonitor** from `v1.0.1` to `v1.0.10` are documented in this file.
+All notable changes to **StageMonitor** from `v1.0.1` to `v1.0.11` are documented in this file.
+
+---
+
+## [v1.0.11]
+
+Introduces **Configure Node (Beta)** — an Art-Net 4 + RDM node configuration, DMX test signal transmitter, and capability-aware engineering console, ready for live field verification against physical Art-Net nodes.
+
+### Features *(Beta — Pending Hardware Field Verification)*
+- **Configure Node Modal (Beta)**: Open directly from `DeviceDrawer` on any discovered Art-Net node. Automatically adapts controls to reported node capabilities (`ArtPollReply` Status1/Status2/`GoodOutputB` and `ArtIpProgReply`), omitting unsupported features (such as `sACN` switching on Art-Net-only nodes or DHCP/`ArtIpProg` when unreported).
+- **Port Patching, Direction & RDM Control (Beta)**: Edit `Net` / `Sub-Net` / per-port Universes (`0–15`) across multi-`BindIndex` banks (`P1–P4`, `P5–P8`), toggle **`OUT` ↔ `IN`** (`ArtAddress` + `ArtInput`), switch `HTP` / `LTP` merge and Art-Net / sACN output, toggle per-port **RDM `On`/`Off`** + bulk **`Disable All RDM (Show Safe)`**, trigger **Identify LED** (`Normal` / `Identify` / `Mute`) and connection `Re-Poll`, and verify applied changes against the node's reply.
+- **RDM Fixtures Discovery & Identify (Beta)**: Sends `ArtTodControl` / `ArtTodRequest` (`0x8000`–`0x8200`), parses `ArtTodData` responder tables, queries `DEVICE_INFO`, `MODEL_DESC`, and `MANUFACTURER_LABEL` via checksum-verified `ArtRdm` (`0x8300`), and supports per-fixture **`Identify`** (`PID 0x1000`).
+- **DMX Test Signal Generator (Beta)**: Transmits 30 Hz `ArtDmx` (`0x5000`) test frames unicast to the selected node/universe in **`Manual`**, **`Chase`**, or **`Sine Wave`** modes across custom channel ranges (`1–512`), with HTP/LTP merge warnings and automatic **Stop & Blackout** when the modal closes.
 
 ---
 

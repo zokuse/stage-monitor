@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ARTNET_ADDRESS_CMD,
+  buildArtAddress,
+  buildArtDmx,
+  buildArtInput,
+  buildArtIpProg,
   buildArtIpProgQuery,
   buildArtPoll,
+  buildArtRdmPacket,
+  buildArtTodRequest,
   extractArtNetDmxChannels,
   extractSacnDmxChannels,
   parseArtNet,
@@ -329,5 +336,158 @@ describe('DMX channel extractors', () => {
     const mismatched = Buffer.from(validData);
     mismatched.writeUInt16LE(0x0002, 4); // info subchunk ID inside 0x6755 data packet -> trackers skipped
     expect(parsePsn(mismatched)).toMatchObject({ type: 'data', trackers: 0 });
+  });
+});
+
+describe('Art-Net 4 node control & RDM packets', () => {
+  it('builds ArtAddress, ArtInput, and ArtIpProg packets with spec bitfields', () => {
+    const addr = buildArtAddress({
+      bindIndex: 2,
+      netSwitch: 1,
+      subSwitch: 3,
+      shortName: 'CR061R-D',
+      longName: 'Backstage 8-Port Node',
+      swOut: [4, undefined, 6, undefined],
+      swIn: [undefined, 5, undefined, undefined],
+      command: ARTNET_ADDRESS_CMD.AcRdmDisableBase + 2,
+    });
+    expect(addr.length).toBe(107);
+    expect(addr.readUInt16LE(8)).toBe(0x6000);
+    expect(addr[12]).toBe(0x81); // Net 1 with write bit
+    expect(addr[13]).toBe(2); // BindIndex 2
+    expect(addr.subarray(14, 22).toString('latin1')).toBe('CR061R-D');
+    expect(addr[96]).toBe(0x7f); // swIn[0] unchanged
+    expect(addr[97]).toBe(0x85); // swIn[1] = 5
+    expect(addr[100]).toBe(0x84); // swOut[0] = 4
+    expect(addr[101]).toBe(0x7f); // swOut[1] unchanged
+    expect(addr[104]).toBe(0x83); // SubSwitch 3
+    expect(addr[106]).toBe(0xd2); // AcRdmDisable2
+
+    const artIn = buildArtInput(2, [true, false, true, false]);
+    expect(artIn.length).toBe(20);
+    expect(artIn.readUInt16LE(8)).toBe(0x7000);
+    expect(artIn[13]).toBe(2); // BindIndex
+    expect(artIn.subarray(16, 20)).toEqual(Buffer.from([0x00, 0x01, 0x00, 0x01])); // 1 = disable
+
+    const ipProg = buildArtIpProg({
+      dhcp: false,
+      ip: '2.0.0.50',
+      mask: '255.0.0.0',
+      gateway: '2.0.0.1',
+    });
+    expect(ipProg.length).toBe(34);
+    expect(ipProg.readUInt16LE(8)).toBe(0xf800);
+    expect(ipProg[14]).toBe(0x80 | 0x04 | 0x02 | 0x10);
+    expect(Array.from(ipProg.subarray(16, 20))).toEqual([2, 0, 0, 50]);
+    expect(Array.from(ipProg.subarray(20, 24))).toEqual([255, 0, 0, 0]);
+    expect(Array.from(ipProg.subarray(26, 30))).toEqual([2, 0, 0, 1]);
+
+    const dhcpProg = buildArtIpProg({ dhcp: true });
+    expect(dhcpProg[14]).toBe(0x80 | 0x40);
+  });
+
+  it('parses Art-Net 4 extended ArtPollReply flags (Status1/Status2/GoodOutputB) & ArtTodData/ArtRdm', () => {
+    const reply = Buffer.alloc(239);
+    Buffer.from('Art-Net\0', 'ascii').copy(reply, 0);
+    reply.writeUInt16LE(0x2100, 8);
+    reply[10] = 2;
+    reply[11] = 0;
+    reply[12] = 0;
+    reply[13] = 10;
+    reply[18] = 1; // net
+    reply[19] = 2; // sub
+    reply[23] = (1 << 6) | 0x02; // Locate indicator + RDM capable
+    reply[173] = 2;
+    reply[174] = 0x80;
+    reply[175] = 0x80;
+    reply[182] = 0x80;
+    reply[183] = 0x82; // active + LTP merge
+    reply[200] = 0;
+    reply[211] = 1;
+    reply[212] = 0x01 | 0x04 | 0x08 | 0x10; // WebUI + DHCP + 15bit + sACN
+    reply[213] = 0x00; // Port 0 RDM enabled
+    reply[214] = 0x80; // Port 1 RDM disabled
+
+    const parsed = parseArtNet(reply);
+    expect(parsed?.type).toBe('pollreply');
+    if (parsed?.type === 'pollreply') {
+      expect(parsed.indicatorState).toBe('locate');
+      expect(parsed.rdmCapable).toBe(true);
+      expect(parsed.supportsSacn).toBe(true);
+      expect(parsed.supportsDhcp).toBe(true);
+      expect(parsed.supports15Bit).toBe(true);
+      expect(parsed.supportsWebUi).toBe(true);
+      expect(parsed.ports[0].rdmDisabled).toBe(false);
+      expect(parsed.ports[1].rdmDisabled).toBe(true);
+      expect(parsed.ports[1].mergeLtp).toBe(true);
+    }
+
+    const todReq = buildArtTodRequest(1, [0x20, 0x21]);
+    expect(todReq.readUInt16LE(8)).toBe(0x8000);
+    expect(todReq[21]).toBe(1);
+    expect(todReq[23]).toBe(2);
+
+    const todData = Buffer.alloc(28 + 12);
+    Buffer.from('Art-Net\0', 'ascii').copy(todData, 0);
+    todData.writeUInt16LE(0x8100, 8);
+    todData[13] = 2; // Port 2
+    todData[20] = 1; // BindIndex 1
+    todData[21] = 0; // Net
+    todData[23] = 1; // Address
+    todData.writeUInt16BE(2, 24);
+    todData[27] = 2;
+    Buffer.from([0x4d, 0x41, 0x01, 0x02, 0xa3, 0xb4]).copy(todData, 28);
+    Buffer.from([0x4d, 0x41, 0x01, 0x02, 0xa3, 0xb5]).copy(todData, 34);
+    expect(parseArtNet(todData)).toMatchObject({
+      type: 'toddata',
+      port: 2,
+      bindIndex: 1,
+      uids: ['4d41:0102a3b4', '4d41:0102a3b5'],
+    });
+
+    const rdmPkt = buildArtRdmPacket({
+      net: 0,
+      address: 1,
+      destUid: '4d41:0102a3b4',
+      srcUid: '7a70:00000001',
+      commandClass: 0x30,
+      pid: 0x1000,
+      paramData: Buffer.from([1]),
+      transactionNum: 7,
+    })!;
+    expect(rdmPkt).not.toBeNull();
+    const parsedRdm = parseArtNet(rdmPkt);
+    expect(parsedRdm).toMatchObject({
+      type: 'rdm',
+      destUid: '4d41:0102a3b4',
+      srcUid: '7a70:00000001',
+      commandClass: 0x30,
+      pid: 0x1000,
+      transactionNum: 7,
+    });
+
+    // Corrupted RDM checksum must be rejected safely
+    const badRdm = Buffer.from(rdmPkt);
+    badRdm[badRdm.length - 1] ^= 0xff;
+    expect(parseArtNet(badRdm)).toEqual({ type: 'other', op: 0x8300 });
+  });
+
+  it('builds valid ArtDmx 512-channel packets roundtripping through parseArtNet and extractArtNetDmxChannels', () => {
+    const ch = new Uint8Array(512);
+    ch[0] = 255;
+    ch[15] = 128;
+    ch[511] = 42;
+    const pkt = buildArtDmx(261, 19, ch);
+    expect(pkt.length).toBe(530);
+    expect(parseArtNet(pkt)).toEqual({
+      type: 'dmx',
+      sequence: 19,
+      universe: 261,
+      length: 512,
+    });
+    const decoded = extractArtNetDmxChannels(pkt)!;
+    expect(decoded[0]).toBe(255);
+    expect(decoded[15]).toBe(128);
+    expect(decoded[511]).toBe(42);
   });
 });

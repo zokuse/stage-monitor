@@ -103,6 +103,7 @@ interface SignalMapViewProps {
   onOpenWebUi: (ip: string) => void;
   onInspectDmx: (sub: DmxSubscription) => void;
   onOpenTimecode: () => void;
+  onConfigureNode?: (ip: string) => void;
   onCopyLog: (events?: EngineEvent[]) => void;
   onExportLog: (format: 'txt' | 'csv', events?: EngineEvent[]) => void;
   onClearLog: () => void;
@@ -165,6 +166,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
   onOpenWebUi,
   onInspectDmx,
   onOpenTimecode,
+  onConfigureNode,
   onCopyLog,
   onExportLog,
   onClearLog,
@@ -745,6 +747,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
       }
 
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
         setShortcutsOpen(false);
         setColorsOpen(false);
         setSearchOpen(false);
@@ -3444,6 +3447,7 @@ export const SignalMapView: React.FC<SignalMapViewProps> = ({
             onRemovePlannedDevice={handleRemovePlannedDevice}
             onInspectDmx={onInspectDmx}
             onOpenTimecode={onOpenTimecode}
+            onConfigureNode={onConfigureNode}
           />
         ) : (
           sideOpen && (

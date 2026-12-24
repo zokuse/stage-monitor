@@ -2,7 +2,11 @@ import dgram, { type Socket } from 'dgram';
 import { EventEmitter } from 'events';
 import mdnsFactory from 'multicast-dns';
 import type {
+  ArtNetDmxTestConfig,
   ArtNetFlow,
+  ArtNetIpConfigPatch,
+  ArtNetNodeConfigPatch,
+  ArtNetNodeApplyResult,
   ArtNetPortInfo,
   ArtTimecodeInfo,
   CheckOptions,
@@ -21,6 +25,7 @@ import type {
   ProtocolStat,
   PsnFlow,
   PtpClockInfo,
+  RdmFixture,
   SacnDiscoveryInfo,
   SacnFlow,
   SapStream,
@@ -45,11 +50,19 @@ import {
   sameSubnet,
 } from './netinfo';
 import {
+  ARTNET_ADDRESS_CMD,
   ARTNET_OP_NAMES,
   ARTNET_STYLE_MAP,
   artNetOpCode,
+  buildArtAddress,
+  buildArtDmx,
+  buildArtInput,
+  buildArtIpProg,
   buildArtIpProgQuery,
   buildArtPoll,
+  buildArtRdmPacket,
+  buildArtTodControl,
+  buildArtTodRequest,
   extractArtNetDmxChannels,
   extractSacnDmxChannels,
   parseArtNet,
@@ -60,6 +73,7 @@ import {
   parsePtp,
   parseSacn,
   parseSap,
+  readCString,
   sacnMulticastGroup,
 } from './protocols';
 import { probeSnmpHello, SwitchWatcher } from './snmp';
@@ -222,6 +236,20 @@ export class NetworkMonitor extends EventEmitter {
   private dmxDirty = false;
   private dmxEmitTimer: NodeJS.Timeout | null = null;
   private dmxEmittedOnce = false;
+
+  private nodeRdmFixtures = new Map<string, Map<string, RdmFixture>>();
+  private rdmCapableIps = new Set<string>();
+  private artnetIpProgReplied = new Set<string>();
+  private artReplyWaiters = new Map<string, Array<() => void>>();
+  private ipProgReplyWaiters = new Map<string, Array<() => void>>();
+  private rdmInfoQueriedAt = new Map<string, number>();
+  private rdmTxSeq = 1;
+
+  private artDmxTestTimer: NodeJS.Timeout | null = null;
+  private artDmxTestCfg: ArtNetDmxTestConfig | null = null;
+  private artDmxTestSeq = 1;
+  private artDmxTestPhase = 0;
+  private artDmxTestBuf = new Uint8Array(512);
 
   private timecode: TimecodeSnapshot = {
     mtc: [],
@@ -408,6 +436,19 @@ export class NetworkMonitor extends EventEmitter {
     this.namesBusy = false;
     this.ifaceBusy = false;
     this.adapterOffline = false;
+    this.stopArtNetDmxTest(false);
+    this.nodeRdmFixtures.clear();
+    this.rdmCapableIps.clear();
+    this.artnetIpProgReplied.clear();
+    this.rdmInfoQueriedAt.clear();
+    for (const list of this.artReplyWaiters.values()) {
+      for (const resolve of list) resolve();
+    }
+    this.artReplyWaiters.clear();
+    for (const list of this.ipProgReplyWaiters.values()) {
+      for (const resolve of list) resolve();
+    }
+    this.ipProgReplyWaiters.clear();
     this.unsubscribeDmx();
   }
 
@@ -975,9 +1016,18 @@ export class NetworkMonitor extends EventEmitter {
         const artnet = d.artnet
           ? {
               ...d.artnet,
+              supportsIpProg: d.artnet.supportsIpProg || this.artnetIpProgReplied.has(d.ip),
+              rdmCapable: d.artnet.rdmCapable || this.rdmCapableIps.has(d.ip),
               ports: d.artnetPortsMap ? sortArtNetPorts(d.artnetPortsMap) : d.artnet.ports,
             }
           : null;
+        const rdmMap = this.nodeRdmFixtures.get(d.ip);
+        const rdmFixtures =
+          rdmMap && rdmMap.size > 0
+            ? Array.from(rdmMap.values()).sort(
+                (a, b) => a.bindIndex - b.bindIndex || a.port - b.port || a.uid.localeCompare(b.uid),
+              )
+            : undefined;
         const hist = d.probeHistory ? [...d.probeHistory] : [];
         const lossPct =
           hist.length > 0
@@ -986,6 +1036,7 @@ export class NetworkMonitor extends EventEmitter {
         const enriched: DiscoveredDevice = {
           ...d,
           artnet,
+          ...(rdmFixtures ? { rdmFixtures } : {}),
           macHistory: [...d.macHistory],
           latencyHistory: hist.length > 0 ? hist : undefined,
           packetLossPct: lossPct,
@@ -1747,6 +1798,487 @@ export class NetworkMonitor extends EventEmitter {
     }
   }
 
+  private sendArtNetUdp(ip: string, packet: Buffer): boolean {
+    if (!this.artSock || !this.listening.artnet) return false;
+    try {
+      this.artSock.send(packet, 6454, ip, () => {});
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private resolveWaiters(map: Map<string, Array<() => void>>, ip: string): void {
+    const list = map.get(ip);
+    if (!list || list.length === 0) return;
+    map.delete(ip);
+    for (const fn of list) fn();
+  }
+
+  private waitForReply(map: Map<string, Array<() => void>>, ip: string, timeoutMs: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(ok);
+      };
+      const timer = setTimeout(() => {
+        const list = map.get(ip);
+        if (list) {
+          const filtered = list.filter((fn) => fn !== onHit);
+          if (filtered.length > 0) map.set(ip, filtered);
+          else map.delete(ip);
+        }
+        done(false);
+      }, timeoutMs);
+      const onHit = () => done(true);
+      const existing = map.get(ip) || [];
+      existing.push(onHit);
+      map.set(ip, existing);
+    });
+  }
+
+  public async pollArtNetNode(
+    ip: string,
+  ): Promise<{ ok: boolean; rttMs?: number; ipProgReplied?: boolean }> {
+    if (!this.artSock || !this.listening.artnet) return { ok: false };
+    const t0 = Date.now();
+    const waitPoll = this.waitForReply(this.artReplyWaiters, ip, 950);
+    const waitIp = this.waitForReply(this.ipProgReplyWaiters, ip, 950);
+    const sent = this.sendArtNetUdp(ip, buildArtPoll(0x02));
+    if (!sent) return { ok: false };
+    this.askArtIpProg(ip);
+    const [ok, ipProgReplied] = await Promise.all([waitPoll, waitIp]);
+    return {
+      ok,
+      rttMs: ok ? Math.max(1, Date.now() - t0) : undefined,
+      ipProgReplied: ipProgReplied || this.artnetIpProgReplied.has(ip),
+    };
+  }
+
+  public async setArtNetNodeLed(
+    ip: string,
+    mode: 'normal' | 'locate' | 'mute',
+    bindIndex?: number,
+  ): Promise<boolean> {
+    const dev = this.devices.get(ip);
+    if (!dev?.artnet || !this.artSock) return false;
+    const cmd =
+      mode === 'locate'
+        ? ARTNET_ADDRESS_CMD.AcLedLocate
+        : mode === 'mute'
+          ? ARTNET_ADDRESS_CMD.AcLedMute
+          : ARTNET_ADDRESS_CMD.AcLedNormal;
+    const binds = bindIndex !== undefined
+      ? [bindIndex]
+      : Array.from(new Set(dev.artnet.ports.map((p) => p.bindIndex || 1)));
+    const targets = binds.length > 0 ? binds : [1];
+    for (const bi of targets) {
+      this.sendArtNetUdp(ip, buildArtAddress({ bindIndex: bi, command: cmd }));
+    }
+    const wait = this.waitForReply(this.artReplyWaiters, ip, 700);
+    this.sendArtNetUdp(ip, buildArtPoll(0x02));
+    await wait;
+    this.emitSnapshot();
+    return true;
+  }
+
+  public async configureArtNetNode(patch: ArtNetNodeConfigPatch): Promise<ArtNetNodeApplyResult> {
+    const dev = this.devices.get(patch.ip);
+    if (!dev?.artnet || !this.artSock || !this.listening.artnet) {
+      return {
+        ok: false,
+        verified: false,
+        warnings: [],
+        error: 'Art-Net node is not online or UDP 6454 listener is inactive.',
+      };
+    }
+
+    const allBindIndices = Array.from(new Set(dev.artnet.ports.map((p) => p.bindIndex || 1))).sort(
+      (a, b) => a - b,
+    );
+    const bindTargets = allBindIndices.length > 0 ? allBindIndices : [1];
+    const portsByBind = new Map<number, typeof patch.ports>();
+    for (const p of patch.ports || []) {
+      const bi = p.bindIndex || 1;
+      const arr = portsByBind.get(bi) || [];
+      arr.push(p);
+      portsByBind.set(bi, arr);
+    }
+
+    const packets: Buffer[] = [];
+    for (let idx = 0; idx < bindTargets.length; idx++) {
+      const bi = bindTargets[idx];
+      const biPatches = portsByBind.get(bi) || [];
+      const swIn: Array<number | undefined> = [undefined, undefined, undefined, undefined];
+      const swOut: Array<number | undefined> = [undefined, undefined, undefined, undefined];
+      for (const p of biPatches) {
+        if (p.port < 0 || p.port > 3 || p.universeLow === undefined) continue;
+        const low = p.universeLow & 0x0f;
+        const targetDir = p.direction;
+        if (targetDir === 'in') {
+          swIn[p.port] = low;
+        } else if (targetDir === 'out') {
+          swOut[p.port] = low;
+        } else {
+          // Preserve existing direction when only universe changes
+          const curPort = dev.artnet.ports.find(
+            (x) => (x.bindIndex || 1) === bi && x.port === p.port,
+          );
+          if (curPort && !curPort.canOutput && curPort.canInput) swIn[p.port] = low;
+          else swOut[p.port] = low;
+        }
+      }
+
+      const sendIdentity = idx === 0;
+      const hasAddrFields =
+        (sendIdentity && (patch.shortName !== undefined || patch.longName !== undefined)) ||
+        patch.netSwitch !== undefined ||
+        patch.subSwitch !== undefined ||
+        swIn.some((v) => v !== undefined) ||
+        swOut.some((v) => v !== undefined);
+
+      if (hasAddrFields) {
+        packets.push(
+          buildArtAddress({
+            bindIndex: bi,
+            netSwitch: patch.netSwitch,
+            subSwitch: patch.subSwitch,
+            shortName: sendIdentity ? patch.shortName : undefined,
+            longName: sendIdentity ? patch.longName : undefined,
+            swIn,
+            swOut,
+          }),
+        );
+      }
+
+      let sendInputEnablePacket = false;
+      const inputsEnabled = [0, 1, 2, 3].map((portIdx) => {
+        const cur = dev.artnet?.ports.find((x) => (x.bindIndex || 1) === bi && x.port === portIdx);
+        return cur ? !cur.inputDisabled : true;
+      });
+
+      for (const p of biPatches) {
+        if (p.port < 0 || p.port > 3) continue;
+        const cur = dev.artnet.ports.find((x) => (x.bindIndex || 1) === bi && x.port === p.port);
+        const curDir: 'out' | 'in' = cur && !cur.canOutput && cur.canInput ? 'in' : 'out';
+        if (p.direction && p.direction !== curDir) {
+          packets.push(
+            buildArtAddress({
+              bindIndex: bi,
+              command:
+                p.direction === 'in'
+                  ? ARTNET_ADDRESS_CMD.AcDirectionRxBase + p.port
+                  : ARTNET_ADDRESS_CMD.AcDirectionTxBase + p.port,
+            }),
+          );
+          if (p.direction === 'in') {
+            inputsEnabled[p.port] = true;
+            sendInputEnablePacket = true;
+          }
+        }
+        if (p.protocol && p.direction !== 'in') {
+          const curProto = cur?.outputSacn ? 'sacn' : 'artnet';
+          if (p.protocol !== curProto) {
+            packets.push(
+              buildArtAddress({
+                bindIndex: bi,
+                command:
+                  p.protocol === 'sacn'
+                    ? ARTNET_ADDRESS_CMD.AcAcnSelBase + p.port
+                    : ARTNET_ADDRESS_CMD.AcArtNetSelBase + p.port,
+              }),
+            );
+          }
+        }
+        if (p.merge && p.direction !== 'in') {
+          const curMerge = cur?.mergeLtp ? 'ltp' : 'htp';
+          if (p.merge !== curMerge) {
+            packets.push(
+              buildArtAddress({
+                bindIndex: bi,
+                command:
+                  p.merge === 'ltp'
+                    ? ARTNET_ADDRESS_CMD.AcMergeLtpBase + p.port
+                    : ARTNET_ADDRESS_CMD.AcMergeHtpBase + p.port,
+              }),
+            );
+          }
+        }
+        if (p.rdmEnabled !== undefined) {
+          const curRdmEnabled = cur ? !cur.rdmDisabled : true;
+          if (p.rdmEnabled !== curRdmEnabled) {
+            packets.push(
+              buildArtAddress({
+                bindIndex: bi,
+                command: p.rdmEnabled
+                  ? ARTNET_ADDRESS_CMD.AcRdmEnableBase + p.port
+                  : ARTNET_ADDRESS_CMD.AcRdmDisableBase + p.port,
+              }),
+            );
+          }
+        }
+      }
+
+      if (sendInputEnablePacket) {
+        packets.push(buildArtInput(bi, inputsEnabled));
+      }
+    }
+
+    for (let i = 0; i < packets.length; i++) {
+      this.sendArtNetUdp(patch.ip, packets[i]);
+      if (i + 1 < packets.length) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    }
+
+    // Give embedded node MCU time to persist config before re-polling for verification
+    if (packets.length > 0) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    const wait = this.waitForReply(this.artReplyWaiters, patch.ip, 1000);
+    this.sendArtNetUdp(patch.ip, buildArtPoll(0x02));
+    const replied = await wait;
+
+    const warnings: string[] = [];
+    const updated = this.devices.get(patch.ip)?.artnet;
+    if (!replied || !updated) {
+      warnings.push('No verification ArtPollReply received within timeout.');
+      return { ok: true, verified: false, warnings };
+    }
+
+    if (patch.shortName !== undefined && updated.shortName !== patch.shortName.slice(0, 17).trim()) {
+      warnings.push(`ShortName stayed "${updated.shortName}" (node ignored rename).`);
+    }
+    if (patch.netSwitch !== undefined && updated.netSwitch !== (patch.netSwitch & 0x7f)) {
+      warnings.push(`Net remained ${updated.netSwitch ?? '?'} instead of ${patch.netSwitch}.`);
+    }
+    if (patch.subSwitch !== undefined && updated.subSwitch !== (patch.subSwitch & 0x0f)) {
+      warnings.push(`Sub-Net remained ${updated.subSwitch ?? '?'} instead of ${patch.subSwitch}.`);
+    }
+    for (const p of patch.ports || []) {
+      const actual = updated.ports.find(
+        (x) => (x.bindIndex || 1) === (p.bindIndex || 1) && x.port === p.port,
+      );
+      if (!actual) continue;
+      const label = `P${p.port + 1 + ((p.bindIndex || 1) - 1) * 4}`;
+      const actualDir: 'out' | 'in' = !actual.canOutput && actual.canInput ? 'in' : 'out';
+      if (p.direction && actualDir !== p.direction && !(p.direction === 'in' && actual.canInput)) {
+        warnings.push(`${label} stayed ${actualDir.toUpperCase()} (firmware may require hardware menu for IN/OUT).`);
+      }
+      if (p.universeLow !== undefined) {
+        const expectedLow = p.universeLow & 0x0f;
+        const actualLow =
+          (p.direction ?? actualDir) === 'in' ? actual.inUniverse & 0x0f : actual.outUniverse & 0x0f;
+        if (actualLow !== expectedLow) {
+          warnings.push(`${label} universe low nibble stayed ${actualLow} instead of ${expectedLow}.`);
+        }
+      }
+      if (p.protocol === 'sacn' && !actual.outputSacn) {
+        warnings.push(`${label} remained on Art-Net (node ignored sACN switch).`);
+      }
+      if (p.rdmEnabled === false && actual.rdmDisabled === false) {
+        warnings.push(`${label} kept RDM enabled (firmware did not report RDM disable).`);
+      }
+    }
+
+    this.log(
+      warnings.length > 0 ? 'warn' : 'ok',
+      warnings.length > 0
+        ? `Configured ${updated.shortName || patch.ip} with ${warnings.length} verification notice(s)`
+        : `Verified Art-Net configuration applied to ${updated.shortName || patch.ip}`,
+    );
+    this.emitSnapshot();
+    return { ok: true, verified: warnings.length === 0, warnings };
+  }
+
+  public async configureArtNetNodeIp(patch: ArtNetIpConfigPatch): Promise<ArtNetNodeApplyResult> {
+    if (!this.artSock || !this.listening.artnet) {
+      return { ok: false, verified: false, warnings: [], error: 'Art-Net UDP 6454 listener offline.' };
+    }
+    if (!patch.dhcp && (!patch.ip || !isValidIpv4(patch.ip) || (patch.mask && !isValidIpv4(patch.mask)) || (patch.gateway && !isValidIpv4(patch.gateway)))) {
+      return { ok: false, verified: false, warnings: [], error: 'Invalid IPv4 network configuration.' };
+    }
+    const pkt = buildArtIpProg({
+      dhcp: patch.dhcp,
+      ip: patch.ip,
+      mask: patch.mask,
+      gateway: patch.gateway,
+    });
+    const replyTarget = !patch.dhcp && patch.ip ? patch.ip : patch.targetIp;
+    const waitNew = this.waitForReply(this.ipProgReplyWaiters, replyTarget, 1200);
+    const waitOld =
+      replyTarget !== patch.targetIp
+        ? this.waitForReply(this.ipProgReplyWaiters, patch.targetIp, 1200)
+        : Promise.resolve(false);
+    this.sendArtNetUdp(patch.targetIp, pkt);
+    const [repliedNew, repliedOld] = await Promise.all([waitNew, waitOld]);
+    const verified = repliedNew || repliedOld;
+    this.log(
+      verified ? 'ok' : 'warn',
+      verified
+        ? `ArtIpProg applied on ${patch.targetIp}${!patch.dhcp && patch.ip ? ` → ${patch.ip}` : ' (DHCP)'}`
+        : `Sent ArtIpProg to ${patch.targetIp} (no ArtIpProgReply confirmation — IP may have moved off-subnet or node ignored write)`,
+    );
+    this.emitSnapshot();
+    return {
+      ok: true,
+      verified,
+      updatedIp: !patch.dhcp && patch.ip ? patch.ip : patch.targetIp,
+      warnings: verified
+        ? []
+        : ['No ArtIpProgReply received (node may have moved to another subnet or does not support IP programming).'],
+    };
+  }
+
+  public scanArtNetRdm(ip: string): boolean {
+    const dev = this.devices.get(ip);
+    if (!dev?.artnet || !this.artSock || !this.listening.artnet) return false;
+    const net = dev.artnet.netSwitch ?? 0;
+    const addrs = new Set<number>();
+    for (const p of dev.artnet.ports) {
+      if (p.canOutput) {
+        addrs.add(p.outUniverse & 0xff);
+      }
+    }
+    if (addrs.size === 0) addrs.add((dev.artnet.subSwitch ?? 0) << 4);
+    for (const addr of addrs) {
+      this.sendArtNetUdp(ip, buildArtTodControl(net, addr, true));
+    }
+    this.sendArtNetUdp(ip, buildArtTodRequest(net, Array.from(addrs)));
+    this.log('info', `Requested RDM discovery (TOD) from ${dev.artnet.shortName || ip}`);
+    return true;
+  }
+
+  public identifyRdmDevice(
+    ip: string,
+    _bindIndex: number,
+    _port: number,
+    universe: number,
+    uid: string,
+    identify: boolean,
+  ): boolean {
+    if (!this.artSock || !this.listening.artnet) return false;
+    const pkt = buildArtRdmPacket({
+      net: (universe >> 8) & 0x7f,
+      address: universe & 0xff,
+      destUid: uid,
+      commandClass: 0x30, // SET_COMMAND
+      pid: 0x1000, // IDENTIFY_DEVICE
+      paramData: Buffer.from([identify ? 1 : 0]),
+      transactionNum: this.rdmTxSeq++ & 0xff,
+    });
+    if (!pkt) return false;
+    this.sendArtNetUdp(ip, pkt);
+    const map = this.nodeRdmFixtures.get(ip);
+    if (map) {
+      let changed = false;
+      for (const fix of map.values()) {
+        if (fix.uid === uid) {
+          fix.identifying = identify;
+          changed = true;
+        }
+      }
+      if (changed) this.emitSnapshot();
+    }
+    return true;
+  }
+
+  private queueRdmFixtureQueries(ip: string, universe: number, uid: string): void {
+    const key = `${ip}|${uid}`;
+    const now = Date.now();
+    const lastAt = this.rdmInfoQueriedAt.get(key) ?? 0;
+    if (now - lastAt < 30_000) return;
+    this.rdmInfoQueriedAt.set(key, now);
+    const pids = [0x0060, 0x0080, 0x0081]; // DEVICE_INFO, MODEL_DESC, MANUFACTURER_LABEL
+    pids.forEach((pid, idx) => {
+      const t = setTimeout(() => {
+        if (!this.running || !this.artSock) return;
+        const pkt = buildArtRdmPacket({
+          net: (universe >> 8) & 0x7f,
+          address: universe & 0xff,
+          destUid: uid,
+          commandClass: 0x20, // GET_COMMAND
+          pid,
+          transactionNum: this.rdmTxSeq++ & 0xff,
+        });
+        if (pkt) this.sendArtNetUdp(ip, pkt);
+      }, idx * 45);
+      this.timeouts.push(t);
+    });
+  }
+
+  private pushArtNetDmxTestFrame(): void {
+    const cfg = this.artDmxTestCfg;
+    if (!cfg || !this.artSock || !this.listening.artnet) return;
+    this.artDmxTestBuf.fill(0);
+    const startIdx = Math.max(0, Math.min(511, cfg.startChannel - 1));
+    const endIdx = Math.min(512, startIdx + Math.max(1, cfg.channelCount));
+    const span = Math.max(1, endIdx - startIdx);
+    const level = Math.max(0, Math.min(255, Math.round(cfg.level)));
+
+    if (cfg.mode === 'manual') {
+      for (let i = startIdx; i < endIdx; i++) {
+        this.artDmxTestBuf[i] = level;
+      }
+    } else if (cfg.mode === 'chase') {
+      const step = Math.floor(this.artDmxTestPhase) % span;
+      this.artDmxTestBuf[startIdx + step] = level;
+      this.artDmxTestPhase += cfg.speedHz / 30;
+    } else {
+      // Sine wave across selected channels
+      for (let i = 0; i < span; i++) {
+        const wave = 0.5 + 0.5 * Math.sin(this.artDmxTestPhase * Math.PI * 2 + (i / span) * Math.PI * 2);
+        this.artDmxTestBuf[startIdx + i] = Math.round(wave * level);
+      }
+      this.artDmxTestPhase += cfg.speedHz / 30;
+    }
+
+    const seq = this.artDmxTestSeq;
+    this.artDmxTestSeq = seq >= 255 ? 1 : seq + 1;
+    this.sendArtNetUdp(cfg.ip, buildArtDmx(cfg.universe, seq, this.artDmxTestBuf));
+  }
+
+  public startArtNetDmxTest(cfg: ArtNetDmxTestConfig): boolean {
+    if (!this.artSock || !this.listening.artnet) return false;
+    const isNew = !this.artDmxTestTimer;
+    this.artDmxTestCfg = { ...cfg };
+    if (isNew) {
+      this.artDmxTestPhase = 0;
+      this.artDmxTestSeq = 1;
+      this.log(
+        'info',
+        `Started DMX test signal to ${cfg.ip} (U${cfg.universe}, ${cfg.mode})`,
+      );
+      this.pushArtNetDmxTestFrame();
+      this.artDmxTestTimer = setInterval(() => {
+        this.pushArtNetDmxTestFrame();
+      }, 33);
+    } else {
+      this.pushArtNetDmxTestFrame();
+    }
+    return true;
+  }
+
+  public stopArtNetDmxTest(sendBlackout = true): boolean {
+    const prevCfg = this.artDmxTestCfg;
+    if (this.artDmxTestTimer) {
+      clearInterval(this.artDmxTestTimer);
+      this.artDmxTestTimer = null;
+    }
+    this.artDmxTestCfg = null;
+    if (sendBlackout && prevCfg && this.artSock && this.listening.artnet) {
+      this.artDmxTestBuf.fill(0);
+      const seq = this.artDmxTestSeq;
+      this.artDmxTestSeq = seq >= 255 ? 1 : seq + 1;
+      this.sendArtNetUdp(prevCfg.ip, buildArtDmx(prevCfg.universe, seq, this.artDmxTestBuf));
+      this.log('info', `Stopped DMX test signal to ${prevCfg.ip} (U${prevCfg.universe})`);
+    }
+    return true;
+  }
+
   private onArtNetPacket(msg: Buffer, rinfo: dgram.RemoteInfo): void {
     const op = artNetOpCode(msg);
     if (op === null) return;
@@ -1869,12 +2401,81 @@ export class NetworkMonitor extends EventEmitter {
     if (parsed.type === 'ipprogreply') {
       const targetIp = this.normalizePayloadIp(parsed.ip, rinfo.address) || srcIp;
       const d = this.upsertDevice(targetIp);
+      this.artnetIpProgReplied.add(d.ip);
+      if (d.artnet) d.artnet.supportsIpProg = true;
       if (!d.isSelf && isValidIpv4(parsed.mask) && parsed.mask !== '0.0.0.0') {
         d.mask = parsed.mask;
         d.maskSource = 'device';
       }
       if (parsed.dhcp !== null) d.dhcp = parsed.dhcp;
       if (parsed.gateway && parsed.gateway !== '0.0.0.0') d.gateway = parsed.gateway;
+      this.resolveWaiters(this.ipProgReplyWaiters, d.ip);
+      this.resolveWaiters(this.ipProgReplyWaiters, srcIp);
+      return;
+    }
+
+    if (parsed.type === 'toddata') {
+      const d = this.upsertDevice(srcIp);
+      this.rdmCapableIps.add(d.ip);
+      if (d.artnet) d.artnet.rdmCapable = true;
+      let map = this.nodeRdmFixtures.get(d.ip);
+      if (!map) {
+        map = new Map<string, RdmFixture>();
+        this.nodeRdmFixtures.set(d.ip, map);
+      }
+      const now = Date.now();
+      const bi = parsed.bindIndex || 1;
+      const portNum = parsed.port || 1;
+      let changed = false;
+      for (const uid of parsed.uids) {
+        const key = `${bi}:${portNum}:${uid}`;
+        const prev = map.get(key);
+        if (!prev) changed = true;
+        map.set(key, {
+          ...(prev || {}),
+          uid,
+          bindIndex: bi,
+          port: portNum,
+          universe: parsed.universe,
+          lastSeen: now,
+        });
+        this.queueRdmFixtureQueries(d.ip, parsed.universe, uid);
+      }
+      if (changed) this.emitSnapshot();
+      return;
+    }
+
+    if (parsed.type === 'rdm') {
+      // Handle GET_COMMAND_RESPONSE (0x21) and SET_COMMAND_RESPONSE (0x31)
+      if (parsed.commandClass !== 0x21 && parsed.commandClass !== 0x31) return;
+      const map = this.nodeRdmFixtures.get(srcIp);
+      if (!map) return;
+      let updated = false;
+      for (const fix of map.values()) {
+        if (fix.uid !== parsed.srcUid) continue;
+        fix.lastSeen = Date.now();
+        if (parsed.pid === 0x0060 && parsed.paramData.length >= 19) {
+          fix.footprint = parsed.paramData.readUInt16BE(10);
+          fix.dmxAddress = parsed.paramData.readUInt16BE(14);
+          updated = true;
+        } else if (parsed.pid === 0x0080 && parsed.paramData.length > 0) {
+          const model = readCString(parsed.paramData, 0, parsed.paramData.length);
+          if (model) {
+            fix.model = model;
+            updated = true;
+          }
+        } else if (parsed.pid === 0x0081 && parsed.paramData.length > 0) {
+          const mfr = readCString(parsed.paramData, 0, parsed.paramData.length);
+          if (mfr) {
+            fix.manufacturer = mfr;
+            updated = true;
+          }
+        } else if (parsed.pid === 0x1000 && parsed.paramData.length >= 1) {
+          fix.identifying = parsed.paramData[0] !== 0;
+          updated = true;
+        }
+      }
+      if (updated) this.emitSnapshot();
       return;
     }
 
@@ -2025,12 +2626,28 @@ export class NetworkMonitor extends EventEmitter {
         mac: artMac || parsed.mac,
         ports: sortedPorts,
         lastReply: d.artnetLastReply,
+        netSwitch: parsed.netSwitch,
+        subSwitch: parsed.subSwitch,
+        indicatorState: parsed.indicatorState,
+        rdmCapable: parsed.rdmCapable || this.rdmCapableIps.has(d.ip),
+        supportsSacn: parsed.supportsSacn,
+        supportsDhcp: parsed.supportsDhcp,
+        supports15Bit: parsed.supports15Bit,
+        supportsWebUi: parsed.supportsWebUi,
+        supportsIpProg: this.artnetIpProgReplied.has(d.ip),
       };
       d.seenBy.artnetReply = true;
+      this.resolveWaiters(this.artReplyWaiters, d.ip);
 
       if (isNew) {
         this.log('info', `Found ${parsed.shortName || 'Art-Net device'} at ${d.ip}`);
         this.askArtIpProg(d.ip);
+        if (parsed.rdmCapable && (ARTNET_STYLE_MAP[parsed.style] || 'node') === 'node' && !d.isSelf) {
+          const addrs = sortedPorts.filter((p) => p.canOutput).map((p) => p.outUniverse & 0xff);
+          if (addrs.length > 0) {
+            this.sendArtNetUdp(d.ip, buildArtTodRequest(parsed.netSwitch, addrs));
+          }
+        }
       }
       if (wasOffline) {
         this.log('ok', `${parsed.shortName || d.ip} is back online`);
